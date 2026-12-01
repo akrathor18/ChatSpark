@@ -1,0 +1,111 @@
+# ChatSpark — Agent Instructions
+
+## Purpose
+
+These instructions apply to work in this repository. Treat the checked-in source code as the source of truth. The documentation under `docs/` is a navigation aid and must be corrected when it disagrees with the implementation.
+
+## Required workflow
+
+1. Inspect the relevant existing components, hooks, stores, API services, backend routes/controllers/services/models, and socket handlers before proposing a change.
+2. Summarize the current behavior and identify the exact files likely to change.
+3. For non-trivial work, propose a short implementation plan and wait for approval before making broad changes.
+4. Implement only the approved scope. Do not perform unrelated refactors, rename public APIs, or change database/API contracts without explaining the impact and obtaining approval.
+5. Add or update tests when a suitable test setup exists. Do not claim tests passed unless you actually ran them.
+6. Run the most relevant available checks and report their exact results. If dependencies or environment variables are unavailable, say so.
+7. Finish with a summary of changed files, design decisions, checks run, and known limitations.
+
+## Architecture conventions
+
+- Frontend: Next.js App Router, React, TypeScript, feature-oriented modules under `client/features/`.
+- Backend: Express + TypeScript. Preserve the existing Route → Controller → Service → Model separation.
+- Reuse existing API clients, feature services, Zustand stores, and Socket.IO integration where appropriate. Do not introduce parallel abstractions without a reason.
+- Backend source uses ESM-style `.js` import specifiers in TypeScript files; follow the local convention.
+- MongoDB persistence is implemented with Mongoose models in `server/src/models/`.
+- Socket.IO connection authentication and event handlers live in `server/src/socket/`.
+
+## Security and data handling
+
+- Treat all client-supplied IDs, conversation IDs, message IDs, and payloads as untrusted. Verify authorization at the backend boundary; joining a socket room must not rely on client intent alone.
+- Never expose secrets, tokens, password hashes, reset tokens, or encryption keys in logs, client bundles, documentation examples, or commits.
+- Preserve the existing HTTP-only `token` cookie authentication flow unless a change is explicitly approved.
+- Preserve privacy controls for online status, typing indicators, and read receipts.
+- Message content is encrypted at rest by backend service code. Inspect the actual encryption helper and key configuration before changing message persistence or serialization.
+- Do not assume the current encryption implementation is end-to-end encryption. The backend decrypts message content before returning/emitting it.
+- Avoid caching private messages, user data, or authentication material in new storage layers without an explicit security design and approval.
+
+## Database and API changes
+
+- Inspect Mongoose schemas and all relevant service/controller call sites before changing a model.
+- Consider existing documents and migration/backward-compatibility implications for schema changes.
+- Keep controllers focused on HTTP request/response handling; put business logic in services.
+- Maintain consistent authorization checks for both REST and Socket.IO operations.
+- Do not assume a route or event exists because it appears in a README or design document; verify it in source.
+
+## Offline support is not implemented in this repository snapshot
+
+The supplied repository snapshot does not contain an IndexedDB persistence layer, offline message outbox/queue, service worker, or offline synchronization implementation. Treat offline support as future work unless the current working tree has since been changed. Before starting it:
+
+1. Audit the current working tree again; do not rely solely on this statement if code has changed.
+2. Produce a design and phased plan before implementation.
+3. Treat the server/database as the authoritative source of truth.
+4. Design account isolation, logout/account-switch cleanup, encryption-at-rest implications, quota handling, schema versioning, duplicate-send prevention, and conflict behavior before storing private data locally.
+5. Do not assume `navigator.onLine` proves backend reachability.
+6. Do not cache authenticated API responses or auth tokens in a service worker cache.
+7. Separate app-shell caching from private chat-data persistence.
+8. Treat send, edit, unsend, delete-for-me, read receipts, typing, presence, and attachments as distinct synchronization cases.
+
+## Documentation guide
+
+Read the relevant documents before changing the corresponding area:
+
+- Product and feature context: `docs/PROJECT_OVERVIEW.md`
+- Frontend/backend structure and request flow: `docs/ARCHITECTURE.md`
+- Mongoose models: `docs/DATABASE_SCHEMA.md`
+- Socket.IO events: `docs/SOCKET_EVENTS.md`
+- Existing technical choices and verified caveats: `docs/DECISIONS.md`
+
+If documentation is incomplete or stale, inspect source and report the discrepancy. Update documentation when an approved implementation changes behavior.
+
+## Available commands
+
+### Client (`client/`)
+
+- `npm run dev`
+- `npm run build`
+- `npm run start`
+- `npm run lint`
+
+### Server (`server/`)
+
+- `npm run dev`
+- `npm run build`
+- `npm run start`
+
+The package manifests do not define a test script in this snapshot. Do not invent a test command. If tests are added, document the chosen framework and scripts.
+
+## Scope discipline
+
+- Do not install dependencies unless necessary and approved for the task.
+- Do not edit generated files or lockfiles unless dependency changes require it.
+- Do not make deployment, environment, or production changes without explicit approval.
+- Do not use README claims as proof of current implementation where source code can be inspected.
+
+
+## Changelog Maintenance
+
+- Update CHANGELOG.md after completing a notable change.
+- Add new entries under the [Unreleased] section.
+- Categorize changes appropriately:
+  - Added
+  - Changed
+  - Deprecated
+  - Removed
+  - Fixed
+  - Security
+- Keep entries concise and meaningful.
+- Do not document unfinished or planned features
+  as completed.
+- Do not modify historical changelog entries
+  without explicit approval.
+- Do not create release versions automatically.
+- Only document changes that were actually implemented.

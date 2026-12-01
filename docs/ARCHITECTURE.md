@@ -1,0 +1,109 @@
+# ChatSpark — Architecture
+
+## Baseline and evidence
+
+This document is based on the supplied source snapshot. Source files take precedence over this description if they diverge.
+
+## Frontend architecture
+
+The frontend is a Next.js App Router application under `client/app/`.
+
+### Route groups visible in the source tree
+
+- `app/(auth)/`: sign-in, sign-up, onboarding, forgot-password, reset-password.
+- `app/(legal)/`: privacy and terms pages.
+- `app/(protected)/`: chat and profile pages.
+- `app/(user)/[username]/`: public profile page.
+- `app/api/auth/`: NextAuth route and token-sync route.
+
+### Feature modules
+
+`client/features/` contains domain-oriented modules:
+
+- `chat/`: components, container, hook, API services, Zustand stores, and utilities.
+- `profile/`: settings/profile components, container, hook, service, store, and types.
+- `user/`: public-profile components, hook, service, and store.
+
+Shared concerns include:
+
+- `client/api/axios.ts`: Axios instance with `withCredentials`, API base URL from `NEXT_PUBLIC_API_URL`, 10-second timeout, response unwrapping, and a 401 redirect behavior.
+- `client/lib/socket.ts`: singleton Socket.IO client configured with credentials.
+- `client/store/`: global auth and user stores.
+
+### Chat message flow (observed)
+
+1. `useChatSocket` obtains the shared socket through `getSocket()`.
+2. On socket connect, it emits `register_user` (when a user ID is available) and `get_online_users`.
+3. When sending, the hook creates an optimistic message in the message store with a temporary ID and emits `send_message` with conversation ID, content, `tempId`, and optional reply target.
+4. The server persists the message through `createMessage`, fetches/populates reply data, decrypts the content for delivery, and emits `receive_message` to the conversation room and member user rooms.
+5. The client receives `receive_message` and updates message and conversation stores. The temporary ID is used for optimistic reconciliation.
+
+The exact UI/store behavior should be rechecked in `client/features/chat/hooks/useChatSocket.ts` and the two chat stores before changing this flow.
+
+## Backend architecture
+
+The backend is an Express application bootstrapped in `server/src/index.ts`.
+
+### HTTP request flow
+
+The intended and observed layering is:
+
+`Route → Middleware → Controller → Service → Model`
+
+- Routes bind URL/methods and middleware.
+- Middleware handles authentication, rate limiting, uploads, and errors.
+- Controllers parse request data and send HTTP responses.
+- Services implement business logic and database operations.
+- Mongoose models define persisted documents.
+
+### Backend folders
+
+- `config/`: database and Cloudinary configuration.
+- `controllers/`: auth, conversation, message, and user controllers.
+- `middlewares/`: authentication, error handling, rate limiting, and upload handling.
+- `models/`: user, conversation, conversation-member, and message schemas.
+- `routes/`: auth, conversation, message, and user routes.
+- `services/`: auth, block, conversation, message, user, and username validation logic.
+- `socket/`: connection authentication, handlers, rate limiter, and an `events.ts` file.
+- `utils/`: application errors, JWT, mail, username, and encryption helpers.
+- `lib/crypto/`: additional encrypt/decrypt/key-manager files.
+
+### Server startup
+
+`server/src/index.ts` creates the Express app and HTTP server, configures cookie parsing, JSON body parsing, CORS with credentials, Socket.IO, health/root endpoints, a general API rate limiter, and the API routers. It then initializes Socket.IO and listens on port `5000`.
+
+The database module connects to MongoDB using `MONGO_URI` and sets the database name to `chatspark`.
+
+## Authentication architecture (observed)
+
+- Credentials registration/login and OAuth login are handled by backend auth routes and services.
+- The backend sets an HTTP-only cookie named `token` with environment-dependent `secure` and `sameSite` options.
+- HTTP auth middleware reads `req.cookies.token` and verifies it with `JWT_SECRET`.
+- Socket.IO middleware parses the handshake cookie, reads `token`, verifies it with the JWT utility, and stores the verified user ID on `socket.data.userId`.
+- The frontend also contains NextAuth routes for OAuth and a token-sync route. Inspect these routes before changing OAuth or cookie behavior.
+
+## Persistence and encryption
+
+- MongoDB documents are defined with Mongoose.
+- `message.service.ts` encrypts message text using `server/src/utils/encryption.ts` before storing it.
+- The same service decrypts message content before returning it to the client.
+- Socket handlers decrypt persisted message content before emitting it.
+- Conversation `lastMessage` previews are stored as JSON-encoded encrypted payloads by `encryptToJson`.
+
+Important: the supplied source contains more than one crypto implementation path (`utils/encryption.ts` and `lib/crypto/*`). Inspect call sites and key formats before modifying encryption. Do not assume all crypto files are active or interchangeable.
+
+## Realtime architecture
+
+- Socket.IO server is attached to the HTTP server.
+- Every connection is authenticated before `registerHandlers` is called.
+- A connected client registers into a personal room named `user_<userId>`.
+- A conversation member can join a room named by the conversation ID after a membership check.
+- Presence is tracked in an in-memory `Map` keyed by user ID with a set of socket IDs and privacy settings.
+- The implementation broadcasts messages and selected notifications to conversation rooms and/or personal user rooms.
+
+## Known caveats to inspect before relying on documentation
+
+- `server/src/socket/events.ts` is present but empty in the supplied snapshot; event strings are currently defined inline in handlers and client hook.
+- `client/lib/socket.ts` contains a hard-coded Socket.IO server URL. Confirm environment/deployment expectations before changing it.
+- README structure/stack descriptions are not perfectly aligned with package manifests and actual source. Prefer code and manifests.
+- No automated test script is declared in either package manifest.
