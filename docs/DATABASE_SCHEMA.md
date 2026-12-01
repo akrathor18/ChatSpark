@@ -89,7 +89,7 @@ The encrypted content subdocument has `_id: false`.
 
 - Message bodies are encrypted by `server/src/services/message.service.ts` before `Message.create()`.
 - Conversation last-message previews are encrypted using `encryptToJson()`.
-- Message reads filter out messages whose `deletedFor` contains the requesting user.
+- Message history and info check membership and hide messages deleted for the caller. Reply targets must belong to the parent conversation. Existing cross-conversation reply links are hidden during serialization and left intact in storage.
 - Unsend clears encrypted content fields and sets `isUnsent`.
 - Editing is restricted in the service to the original sender and a 15-minute window.
 - Conversation membership is checked before a socket joins a conversation room.

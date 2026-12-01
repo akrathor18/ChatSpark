@@ -1,6 +1,8 @@
 import { Message } from "../models/message.model.js";
 import { Conversation } from "../models/conversations.model.js";
-import { restoreChatForUsersService } from "./conversation.service.js";
+import { getConversationMemberIds, requireConversationAccess, requireObjectId } from "./conversationAuthorization.service.js";
+import { isBlockedService } from "./block.service.js";
+import { AppError } from "../utils/AppError.js";
 import {
   encrypt,
   decrypt,
@@ -36,6 +38,19 @@ function decryptMessageContent(msg: any): any {
 
 // ─── Service functions ──────────────────────────────────────────────────────
 
+async function requireMessageAccess(messageId: unknown, userId: string) {
+  const message = await Message.findById(requireObjectId(messageId, "message"));
+  if (!message) throw new AppError("Message not found", 404);
+  await requireConversationAccess(message.conversationId.toString(), userId, "Message not found");
+  return message;
+}
+
+async function getVisibleReplyId(conversationId: string, replyTo: unknown) {
+  if (!replyTo) return null;
+  const reply = await Message.exists({ _id: replyTo, conversationId });
+  return reply?._id ?? null;
+}
+
 export const createMessage = async ({
   conversationId,
   senderId,
@@ -47,6 +62,26 @@ export const createMessage = async ({
   content: string;
   replyTo?: string;
 }) => {
+  const conversation = await requireConversationAccess(conversationId, senderId);
+  conversationId = conversation._id.toString();
+  const memberIds = await getConversationMemberIds(conversationId);
+  if (!memberIds.has(senderId)) throw new AppError("Conversation not found", 404);
+
+  if (replyTo !== undefined && replyTo !== null) {
+    replyTo = requireObjectId(replyTo, "reply message");
+    if (!await getVisibleReplyId(conversationId, replyTo)) {
+      throw new AppError("Reply message not found", 404);
+    }
+  }
+
+  for (const memberId of memberIds) {
+    if (memberId === senderId) continue;
+    const block = await isBlockedService(senderId, memberId);
+    if (block.blockedByA || block.blockedByB) {
+      throw new AppError("Message blocked", 403);
+    }
+  }
+
   // Encrypt the message body before persisting
   const encryptedContent = encrypt(content);
 
@@ -58,9 +93,8 @@ export const createMessage = async ({
   });
 
   // Update lastMessage + restore chat for anyone who soft-deleted it
-  const conversation = await Conversation.findById(conversationId);
   const hadDeletedUsers =
-    conversation?.deletedFor && conversation.deletedFor.length > 0;
+    conversation.deletedFor.length > 0;
 
   // Encrypt the lastMessage preview stored on the conversation document
   const encryptedLastMessage = encryptToJson(content);
@@ -74,7 +108,7 @@ export const createMessage = async ({
     },
   });
 
-  return { message, restoredChat: hadDeletedUsers };
+  return { message, restoredChat: hadDeletedUsers, memberIds };
 };
 
 export const getConversationMessages = async (
@@ -83,6 +117,8 @@ export const getConversationMessages = async (
   limit: number = 20,
   before?: string
 ) => {
+  const conversation = await requireConversationAccess(conversationId, userId);
+  conversationId = conversation._id.toString();
   const query: any = {
     conversationId,
     deletedFor: { $nin: [userId] },
@@ -97,6 +133,7 @@ export const getConversationMessages = async (
     .limit(limit)
     .populate({
       path: "replyTo",
+      match: { conversationId },
       select: "content senderId isUnsent",
       populate: {
         path: "senderId",
@@ -129,66 +166,63 @@ export const getConversationMessages = async (
   });
 };
 
-export const unsendMessage = async (messageId: string, userId: string) => {
-  const message = await Message.findById(messageId);
-
-  if (!message) {
-    throw new Error("Message not found");
-  }
-
-  if (message.senderId.toString() !== userId) {
-    throw new Error("You can only unsend your own messages");
-  }
-
-  if (message.isUnsent) {
-    throw new Error("Message already unsent");
-  }
-
-  message.isUnsent = true;
-  // Clear content using the empty-sentinel (valid IEncryptedContent shape)
-  message.content = { cipherText: "", iv: "", authTag: "" } as any;
-  await message.save();
-
-  return message;
-};
-
-export const deleteMessageForUser = async (
+export const unsendMessage = async (
   messageId: string,
-  userId: string
+  userId: string,
+  socketConversationId?: string
 ) => {
-  const message = await Message.findById(messageId);
-
-  if (!message) {
-    throw new Error("Message not found");
+  const message = await requireMessageAccess(messageId, userId);
+  const conversationId = message.conversationId.toString();
+  if (socketConversationId !== undefined &&
+      requireObjectId(socketConversationId, "conversation") !== conversationId) {
+    throw new AppError("Message not found", 404);
+  }
+  if (message.senderId.toString() !== userId) {
+    throw new AppError("You can only unsend your own messages", 403);
+  }
+  if (message.isUnsent) {
+    if (socketConversationId !== undefined) return message;
+    throw new AppError("Message already unsent", 400);
   }
 
-  // Add userId to deletedFor if not already there
-  if (!message.deletedFor.some((id) => id.toString() === userId)) {
-    message.deletedFor.push(userId as any);
-    await message.save();
-  }
-
-  return message;
+  const replyTo = socketConversationId === undefined
+    ? await getVisibleReplyId(conversationId, message.replyTo)
+    : null;
+  const updated = await Message.findOneAndUpdate(
+    { _id: message._id, conversationId, senderId: userId, isUnsent: { $ne: true } },
+    { $set: { isUnsent: true, content: { cipherText: "", iv: "", authTag: "" } } },
+    { new: true }
+  );
+  if (!updated) throw new AppError("Message not found", 404);
+  // Filter the REST response without changing the stored reply reference.
+  if (socketConversationId === undefined) updated.set("replyTo", replyTo);
+  return updated;
 };
 
-export const getMessageInfo = async (messageId: string) => {
-  const message = await Message.findById(messageId)
-    .populate("senderId", "name avatar email")
-    .populate({
-      path: "replyTo",
-      select: "content senderId",
-      populate: {
-        path: "senderId",
-        select: "name",
-      },
-    });
+export const deleteMessageForUser = async (messageId: string, userId: string) => {
+  const message = await requireMessageAccess(messageId, userId);
+  await Message.updateOne(
+    { _id: message._id, conversationId: message.conversationId },
+    { $addToSet: { deletedFor: userId } }
+  );
+};
 
-  if (!message) {
-    throw new Error("Message not found");
+export const getMessageInfo = async (messageId: string, userId: string) => {
+  const message = await requireMessageAccess(messageId, userId);
+  if (message.deletedFor.some(id => id.toString() === userId)) {
+    throw new AppError("Message not found", 404);
   }
 
-  const plain = message.toObject();
-  return decryptMessageContent(plain);
+  await message.populate([
+    { path: "senderId", select: "name avatar email" },
+    {
+      path: "replyTo",
+      match: { conversationId: message.conversationId },
+      select: "content senderId",
+      populate: { path: "senderId", select: "name" },
+    },
+  ]);
+  return decryptMessageContent(message.toObject());
 };
 
 export const editMessage = async (
@@ -196,33 +230,29 @@ export const editMessage = async (
   userId: string,
   newContent: string
 ) => {
-  const message = await Message.findById(messageId);
-
-  if (!message) {
-    throw new Error("Message not found");
-  }
-
-  if (message.isUnsent) {
-    throw new Error("Cannot edit an unsent message");
-  }
-
+  const message = await requireMessageAccess(messageId, userId);
   if (message.senderId.toString() !== userId) {
-    throw new Error("You can only edit your own messages");
+    throw new AppError("You can only edit your own messages", 403);
+  }
+  if (message.isUnsent) {
+    throw new AppError("Cannot edit an unsent message", 400);
   }
 
   // Enforce the 15-minute edit window
   const EDIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
   const ageMs = Date.now() - new Date(message.createdAt).getTime();
   if (ageMs > EDIT_WINDOW_MS) {
-    throw new Error("Messages can only be edited within 15 minutes of sending");
+    throw new AppError("Messages can only be edited within 15 minutes of sending", 409);
   }
 
   // Encrypt the new content before persisting (same as createMessage)
   const encryptedContent = encrypt(newContent);
 
+  const replyTo = await getVisibleReplyId(message.conversationId.toString(), message.replyTo);
+
   // Atomic update — one round-trip to MongoDB
-  const updated = await Message.findByIdAndUpdate(
-    messageId,
+  const updated = await Message.findOneAndUpdate(
+    { _id: message._id, conversationId: message.conversationId, senderId: userId, isUnsent: { $ne: true } },
     {
       $set: {
         content: encryptedContent,
@@ -233,8 +263,8 @@ export const editMessage = async (
     { new: true }
   ).lean();
 
-  if (!updated) throw new Error("Message not found");
+  if (!updated) throw new AppError("Message not found", 404);
 
   // Decrypt before returning to caller so the controller / socket get plain text
-  return decryptMessageContent(updated);
+  return decryptMessageContent({ ...updated, replyTo });
 };

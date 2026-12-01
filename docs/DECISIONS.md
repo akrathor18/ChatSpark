@@ -44,11 +44,11 @@ This file records decisions or implementation patterns evidenced by the supplied
 
 ### Message editing
 
-**Observed:** The service only permits the original sender to edit a message, disallows editing an unsent message, and enforces a 15-minute edit window. New content is encrypted before update.
+**Observed:** The service requires current membership and only permits the original sender to edit a message, disallows editing an unsent message, and enforces a 15-minute edit window. New content is encrypted before update.
 
 ### Unsend and per-user deletion
 
-**Observed:** Unsend is a message-wide action that sets `isUnsent` and clears encrypted content fields. Delete-for-me adds the requesting user's ID to `Message.deletedFor`. Conversation deletion is represented separately in `Conversation.deletedFor`.
+**Observed:** Unsend requires current membership and sender ownership. It sets `isUnsent` and clears encrypted content fields. Delete-for-me adds the requesting user's ID to `Message.deletedFor`. Conversation deletion is represented separately in `Conversation.deletedFor`.
 
 ## Authentication and privacy
 
@@ -58,7 +58,7 @@ This file records decisions or implementation patterns evidenced by the supplied
 
 ### Presence and read-receipt privacy reciprocity
 
-**Observed:** Socket handlers gate online status, typing, and read receipts based on privacy settings. The read-receipt logic checks both reader and sender settings. Preserve these checks when changing realtime behavior.
+**Observed:** Socket handlers gate online status, typing, and read receipts based on privacy settings. The read-receipt logic checks both reader and sender settings. Typing and receipt events are scoped to current conversation members. Preserve these checks when changing realtime behavior.
 
 ### Multi-socket presence
 
@@ -66,7 +66,7 @@ This file records decisions or implementation patterns evidenced by the supplied
 
 ### Block checks
 
-**Observed:** Conversation creation and socket message sending check block status. Verify all relevant service and socket paths when changing block behavior.
+**Observed:** Conversation creation checks block status. REST and socket message sends share a bidirectional block check against the other conversation members.
 
 ## Verified inconsistencies / cautions
 

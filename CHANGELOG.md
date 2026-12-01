@@ -14,6 +14,9 @@ in this file.
 ### Fixed
 
 ### Security
+- Require current conversation membership for REST message operations and realtime chat events.
+- Validate reply targets against the parent conversation and hide legacy cross-conversation reply references.
+- Apply bidirectional message blocking to REST and socket sends and restrict realtime delivery to current members.
 
 ## [Version] - YYYY-MM-DD
 

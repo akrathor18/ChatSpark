@@ -1,3 +1,4 @@
+import { AppError } from "../utils/AppError.js";
 import { createConversationService, getUserConversationsService, markAsReadService, deleteChatForUserService } from "../services/conversation.service.js";
 import type { Request, Response } from "express";
 
@@ -61,10 +62,11 @@ export const markAsReadController = async (req: Request, res: Response) => {
             message: "Conversation marked as read"
         });
 
-    } catch (error: any) {
-        res.status(500).json({
+    } catch (error) {
+        const status = error instanceof AppError ? error.statusCode : 500;
+        res.status(status).json({
             success: false,
-            message: error.message
+            message: error instanceof AppError ? error.message : "Failed to mark conversation as read"
         });
     }
 };
@@ -83,11 +85,11 @@ export const deleteChatForUserController = async (req: Request, res: Response) =
             message: "Chat deleted successfully"
         });
 
-    } catch (error: any) {
-        const status = error.status || 500;
+    } catch (error) {
+        const status = error instanceof AppError ? error.statusCode : 500;
         res.status(status).json({
             success: false,
-            message: error.message
+            message: error instanceof AppError ? error.message : "Failed to delete chat"
         });
     }
 };

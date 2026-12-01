@@ -1,7 +1,8 @@
 import { Server, Socket } from "socket.io";
-import { createMessage } from "../services/message.service.js";
-import { isBlockedService } from "../services/block.service.js";
-import { ConversationMember } from "../models/conversationMembers.model.js";
+import { createMessage, unsendMessage } from "../services/message.service.js";
+import { getConversationMemberIds, requireConversationAccess, requireObjectId } from "../services/conversationAuthorization.service.js";
+import { AppError } from "../utils/AppError.js";
+import { getConversationRecipientRooms } from "./conversationRecipients.js";
 import { Message } from "../models/message.model.js";
 import { User } from "../models/user.model.js";
 import { decrypt } from "../utils/encryption.js";
@@ -135,37 +136,17 @@ export const registerHandlers = (io: Server, socket: Socket) => {
   );
 
   //  Join conversation room
- socket.on("join_conversation", async (conversationId: string) => {
-  try {
-    const userId = socket.data.userId as string;
-
-    if (!conversationId || !userId) {
-      return;
-    }
-
-    const isMember = await ConversationMember.exists({
-      conversationId,
-      userId,
-    });
-
-    if (!isMember) {
+  socket.on("join_conversation", async (conversationId: string) => {
+    try {
+      const conversation = await requireConversationAccess(conversationId, socket.data.userId);
+      await socket.join(conversation._id.toString());
+    } catch {
       socket.emit("join_conversation_failed", {
-        conversationId,
+        conversationId: typeof conversationId === "string" ? conversationId : undefined,
         error: "Unauthorized",
       });
-
-      return;
     }
-
-    socket.join(conversationId);
-
-    console.log(
-      `Socket ${socket.id} joined conversation: ${conversationId}`
-    );
-  } catch (error) {
-    console.error("Socket join_conversation error:", error);
-  }
-});
+  });
 
   //  Send message
   socket.on("send_message", async (data) => {
@@ -173,204 +154,150 @@ export const registerHandlers = (io: Server, socket: Socket) => {
     if (sendMessageThrottle.isThrottled(socket.id)) {
       socket.emit("rate_limited", {
         event: "send_message",
-        tempId: data.tempId,
+        tempId: data?.tempId,
         retryAfter: sendMessageThrottle.retryAfterMs(socket.id),
       });
       return;
     }
 
     try {
-      const { conversationId, content, tempId, replyTo } = data;
+      const { content, tempId, replyTo } = data ?? {};
       const senderId = socket.data.userId as string;
-      if (!conversationId || !senderId || !content) {
-        return;
-      }
-      // Check block status before saving
-      const otherMember = await ConversationMember.findOne({
-        conversationId,
-        userId: { $ne: senderId },
-      });
-
-      if (otherMember) {
-        const blockStatus = await isBlockedService(senderId, otherMember.userId.toString());
-        if (blockStatus.blockedByA || blockStatus.blockedByB) {
-          socket.emit("message_blocked", { conversationId, tempId });
-          return;
-        }
+      if (typeof content !== "string" || !content) {
+        throw new AppError("Invalid message content", 400);
       }
 
-      // save to DB (also restores chat if it was soft-deleted)
-      const { message, restoredChat } = await createMessage({
-        conversationId,
+      const { message, restoredChat, memberIds } = await createMessage({
+        conversationId: data?.conversationId,
         senderId,
         content,
         replyTo,
       });
+      const conversationId = message.conversationId.toString();
 
-      // Re-fetch the saved message with replyTo populated so the client
-      // receives a fully-shaped replyTo object (id + content + senderName)
-      // and never needs a page refresh to see reply previews.
-      const populatedMessage = await Message.findById(message._id)
-        .populate({
-          path: "replyTo",
-          select: "content senderId isUnsent",
-          populate: { path: "senderId", select: "name" },
-        })
-        .lean();
-
-      // Decrypt both the top-level content and the nested replyTo.content
-      const finalMessage = decryptForEmitFull({
-        ...(populatedMessage ?? message.toObject()),
-        tempId,
+      await message.populate({
+        path: "replyTo",
+        match: { conversationId },
+        select: "content senderId isUnsent",
+        populate: { path: "senderId", select: "name" },
       });
+      const finalMessage = decryptForEmitFull({ ...message.toObject(), tempId });
 
-      // Find all members of the conversation to notify them
-      const members = await ConversationMember.find({ conversationId });
+      const otherMemberIds = [...memberIds].filter(id => id !== senderId);
+      const recipients = await getConversationRecipientRooms(io, conversationId, memberIds, otherMemberIds);
+      if (recipients.length) io.to(recipients).emit("receive_message", finalMessage);
 
-      // Gather all rooms that should receive this message.
-      // Socket.io natively deduplicates when passing an array of rooms,
-      // so a socket in both the conversationId and user_id room receives it exactly once.
-      const targetRooms = [conversationId];
-      members.forEach((member) => {
-        const memberId = member.userId.toString();
-        if (memberId !== senderId) {
-          targetRooms.push(`user_${memberId}`);
-        }
-      });
-
-      // ✅ Emit once to all target rooms
-      io.to(targetRooms).emit("receive_message", finalMessage);
-
-      // If chat was restored from soft-delete, notify members to refresh
       if (restoredChat) {
-        members.forEach((member) => {
-          const memberId = member.userId.toString();
-          io.to(`user_${memberId}`).emit("chatRestored", { conversationId });
-        });
+        io.to([...memberIds].map(id => `user_${id}`)).emit("chatRestored", { conversationId });
       }
-
     } catch (error) {
-      console.error("Socket send_message error:", error);
-      // We could emit a "message_failed" event back to the sender here
-      socket.emit("message_failed", { tempId: data.tempId, error: "Failed to save message" });
-    }
-  });
-
-  //  Unsend message (for everyone)
-  socket.on("unsend_message", async (data) => {
-    try {
-      const { conversationId, messageId } = data;
-      const senderId = socket.data.userId;
-
-      if (!conversationId || !messageId || !senderId) return;
-
-      // Validate ownership
-      const message = await Message.findById(messageId);
-      if (!message || message.senderId.toString() !== senderId) {
-        socket.emit("unsend_failed", { messageId, error: "Cannot unsend this message" });
+      if (error instanceof AppError && error.message === "Message blocked") {
+        socket.emit("message_blocked", {
+          conversationId: data.conversationId,
+          tempId: data.tempId,
+        });
         return;
       }
-
-      await Message.findByIdAndUpdate(messageId, {
-        $set: {
-          isUnsent: true,
-          content: {
-            cipherText: "",
-            iv: "",
-            authTag: "",
-          },
-        },
-      });
-
-      // Broadcast to all members
-      const members = await ConversationMember.find({ conversationId });
-      members.forEach((member) => {
-        const memberId = member.userId.toString();
-        io.to(`user_${memberId}`).emit("message_unsent", { conversationId, messageId });
-      });
-
-      // Also emit to the conversation room
-      io.to(conversationId).emit("message_unsent", { conversationId, messageId });
-
-    } catch (error) {
-      console.error("Socket unsend_message error:", error);
-      socket.emit("unsend_failed", { messageId: data.messageId, error: "Failed to unsend message" });
+      socket.emit("message_failed", { tempId: data?.tempId, error: "Failed to save message" });
     }
   });
 
+  socket.on("unsend_message", async (data) => {
+    try {
+      const requestedConversationId = requireObjectId(data?.conversationId, "conversation");
+      const message = await unsendMessage(data?.messageId, socket.data.userId, requestedConversationId);
+      const conversationId = message.conversationId.toString();
+      const memberIds = await getConversationMemberIds(conversationId);
+      const recipients = await getConversationRecipientRooms(io, conversationId, memberIds, memberIds);
+      if (recipients.length) {
+        io.to(recipients).emit("message_unsent", { conversationId, messageId: message._id.toString() });
+      }
+    } catch {
+      socket.emit("unsend_failed", { messageId: data?.messageId, error: "Cannot unsend this message" });
+    }
+  });
 
   //  Mark messages as read via socket to notify sender
   socket.on("mark_read", async (data) => {
-    const { conversationId } = data;
-    const userId = socket.data.userId as string;
+    try {
+      const userId = socket.data.userId as string;
+      const conversation = await requireConversationAccess(data?.conversationId, userId);
+      const conversationId = conversation._id.toString();
 
-    if (!conversationId || !userId) return;
+      // Reciprocity: If reader has read receipts off, don't update anything
+      const reader = onlineUsers.get(userId) ?? await User.findById(userId).select("privacySettings");
+      if (!reader) return;
+      const readerHasReceipts = "readReceipts" in reader
+        ? reader.readReceipts
+        : reader.privacySettings?.readReceipts !== false;
 
-    // Reciprocity: If reader has read receipts off, don't update anything
-    const reader = onlineUsers.get(userId) || await User.findById(userId).select("privacySettings");
-    const readerHasReceipts = (reader as any).readReceipts ?? (reader as any).privacySettings?.readReceipts !== false;
+      if (!readerHasReceipts) return;
 
-    if (!readerHasReceipts) return;
+      const memberIds = await getConversationMemberIds(conversationId);
+      if (!memberIds.delete(userId) || !memberIds.size) return;
 
-    // Find messages sent to this user in this conversation that are not read
-    const messages = await Message.find({
-      conversationId,
-      senderId: { $ne: userId },
-      status: { $ne: "read" }
-    });
+      // Find messages sent to this user in this conversation that are not read
+      const messages = await Message.find({
+        conversationId,
+        senderId: { $in: [...memberIds] },
+        status: { $ne: "read" }
+      });
 
-    if (messages.length > 0) {
-      // Group messages by sender and check their privacy settings
-      const senders = [...new Set(messages.map(m => m.senderId.toString()))];
-      const publicSenderIds: string[] = [];
+      if (messages.length > 0) {
+        // Group messages by sender and check their privacy settings
+        const senders = [...new Set(messages.map(m => m.senderId.toString()))];
+        const publicSenderIds: string[] = [];
 
-      for (const senderId of senders) {
-        let senderHasReceipts = true;
-        const onlineSender = onlineUsers.get(senderId);
+        for (const senderId of senders) {
+          let senderHasReceipts = true;
+          const onlineSender = onlineUsers.get(senderId);
 
-        if (onlineSender) {
-          senderHasReceipts = onlineSender.readReceipts;
-        } else {
-          const senderUser = await User.findById(senderId).select("privacySettings");
-          senderHasReceipts = senderUser?.privacySettings?.readReceipts !== false;
-        }
+          if (onlineSender) {
+            senderHasReceipts = onlineSender.readReceipts;
+          } else {
+            const senderUser = await User.findById(senderId).select("privacySettings");
+            senderHasReceipts = senderUser?.privacySettings?.readReceipts !== false;
+          }
 
-        if (senderHasReceipts) {
-          publicSenderIds.push(senderId);
-        }
-      }
-
-      // Only update messages from senders who have read receipts ON
-      const messagesToMark = messages.filter(m => publicSenderIds.includes(m.senderId.toString()));
-
-      if (messagesToMark.length > 0) {
-        const messageIds = messagesToMark.map(m => m._id);
-
-        // Update statuses in DB
-        await Message.updateMany(
-          { _id: { $in: messageIds } },
-          { $set: { status: "read" } }
-        );
-
-        // Notify each public sender
-        for (const senderId of publicSenderIds) {
-          const senderMessages = messagesToMark.filter(m => m.senderId.toString() === senderId).map(m => m._id);
-          if (senderMessages.length > 0) {
-            io.to(`user_${senderId}`).emit("messages_read", {
-              conversationId,
-              readerId: userId,
-              messageIds: senderMessages
-            });
+          if (senderHasReceipts) {
+            publicSenderIds.push(senderId);
           }
         }
 
-        // Notify the reader (to sync multiple devices)
-        socket.emit("messages_read", {
-          conversationId,
-          readerId: userId,
-          messageIds: messageIds
-        });
+        // Only update messages from senders who have read receipts ON
+        const messagesToMark = messages.filter(m => publicSenderIds.includes(m.senderId.toString()));
+
+        if (messagesToMark.length > 0) {
+          const messageIds = messagesToMark.map(m => m._id);
+
+          // Update statuses in DB
+          await Message.updateMany(
+            { conversationId, _id: { $in: messageIds } },
+            { $set: { status: "read" } }
+          );
+
+          // Notify each public sender
+          for (const senderId of publicSenderIds) {
+            const senderMessages = messagesToMark.filter(m => m.senderId.toString() === senderId).map(m => m._id);
+            if (senderMessages.length > 0) {
+              io.to(`user_${senderId}`).emit("messages_read", {
+                conversationId,
+                readerId: userId,
+                messageIds: senderMessages
+              });
+            }
+          }
+
+          // Notify the reader (to sync multiple devices)
+          socket.emit("messages_read", {
+            conversationId,
+            readerId: userId,
+            messageIds: messageIds
+          });
+        }
       }
+    } catch (error) {
+      if (!(error instanceof AppError)) console.error("Failed to mark socket messages as read");
     }
   });
 
@@ -434,43 +361,26 @@ export const registerHandlers = (io: Server, socket: Socket) => {
     socket.emit("online_users", publicUsers);
   });
 
-  socket.on("typing", (data) => {
-    const { conversationId } = data;
+  const emitTyping = async (event: "typing" | "stop_typing", data: { conversationId?: unknown }) => {
     const userId = socket.data.userId as string;
-    if (!conversationId || !userId) return;
-    const privacy = socket.data.privacy;
+    if (!socket.data.privacy?.showOnlineStatus) return;
+    if (event === "typing" && typingThrottle.isThrottled(socket.id)) return;
 
-    // Throttle: max 10 typing events per 5 seconds per socket
-    if (typingThrottle.isThrottled(socket.id)) return;
+    try {
+      const conversation = await requireConversationAccess(data?.conversationId, userId);
+      const conversationId = conversation._id.toString();
+      const memberIds = await getConversationMemberIds(conversationId);
+      if (!memberIds.delete(userId)) return;
 
-    // Reciprocity: If I hide my status, I don't send typing indicators
-    if (!privacy?.showOnlineStatus) return;
+      const rooms = [...memberIds]
+        .filter(id => onlineUsers.get(id)?.showOnlineStatus)
+        .map(id => `user_${id}`);
+      if (rooms.length) io.to(rooms).emit(event, { conversationId, userId });
+    } catch (error) {
+      if (!(error instanceof AppError)) console.error("Failed to send typing event");
+    }
+  };
 
-    // Only broadcast to users who have status enabled
-    const publicUsers = Array.from(onlineUsers.entries())
-      .filter(([id, d]) => id !== userId && d.showOnlineStatus)
-      .map(([id]) => id);
-
-    publicUsers.forEach(id => {
-      io.to(`user_${id}`).emit("typing", { conversationId, userId });
-    });
-  });
-
-  socket.on("stop_typing", (data) => {
-    const { conversationId } = data;
-    const userId = socket.data.userId as string;
-    if (!conversationId || !userId) return;
-    const privacy = socket.data.privacy;
-
-    if (!privacy?.showOnlineStatus) return;
-
-    const publicUsers = Array.from(onlineUsers.entries())
-      .filter(([id, d]) => id !== userId && d.showOnlineStatus)
-      .map(([id]) => id);
-
-    publicUsers.forEach(id => {
-      io.to(`user_${id}`).emit("stop_typing", { conversationId, userId });
-    });
-  });
-
-};  
+  socket.on("typing", data => emitTyping("typing", data));
+  socket.on("stop_typing", data => emitTyping("stop_typing", data));
+};

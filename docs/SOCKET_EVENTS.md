@@ -10,7 +10,7 @@ Event names are currently written inline in `server/src/socket/handlers.ts` and 
 - `server/src/socket/index.ts` authenticates the handshake using the `token` cookie and JWT verification before registering handlers.
 - After connection, the client emits `register_user` and `get_online_users`.
 - `register_user` joins the personal room `user_<userId>`.
-- `join_conversation` checks `ConversationMember` membership before joining the room named by the conversation ID.
+- `join_conversation` checks current membership in an existing conversation before joining the room named by the stored conversation ID.
 
 ## Events
 
@@ -19,19 +19,19 @@ Event names are currently written inline in `server/src/socket/handlers.ts` and 
 | `register_user` | Client → Server | No payload shown. Registers the authenticated socket in `user_<userId>`, loads privacy settings, and tracks socket presence. |
 | `get_online_users` | Client → Server | No payload shown. Requests currently visible online user IDs. |
 | `online_users` | Server → Client | Array of user IDs; empty when caller's online-status privacy setting is off. |
-| `join_conversation` | Client → Server | Conversation ID string. Server checks membership before joining room. |
-| `join_conversation_failed` | Server → Client | `{ conversationId, error }`, with `Unauthorized` on failed membership check. |
-| `send_message` | Client → Server | `{ conversationId, content, tempId, replyTo? }`. Server checks rate limit/block status, persists message, and broadcasts it. |
-| `receive_message` | Server → Client | Message object including `tempId`; content is decrypted before emit. Sent to conversation and other members' personal rooms. |
-| `message_failed` | Server → Client | `{ tempId, error }` when persistence fails. |
+| `join_conversation` | Client → Server | Conversation ID string. Server validates the ID and checks membership in the existing conversation before joining. |
+| `join_conversation_failed` | Server → Client | { conversationId, error }, with the same Unauthorized error for malformed, missing, or inaccessible conversations. |
+| `send_message` | Client → Server | { conversationId, content, tempId, replyTo? }. Server uses the authenticated sender, checks current membership and blocking, and validates same-conversation replies before saving. |
+| `receive_message` | Server → Client | Decrypted message including tempId where supplied. Eligible joined sockets and other members' registered sockets receive one event each. |
+| `message_failed` | Server → Client | { tempId, error } when a message cannot be authorized, validated, or saved. |
 | `message_blocked` | Server → Client | `{ conversationId, tempId }` when block status prevents sending. |
-| `unsend_message` | Client → Server | `{ conversationId, messageId }`; server verifies sender ownership and marks message unsent. |
+| `unsend_message` | Client → Server | { conversationId, messageId }. Requires current membership and sender ownership. The supplied conversation ID must match the stored message parent. |
 | `unsend_failed` | Server → Client | `{ messageId, error }` on ownership/processing failure. |
-| `message_unsent` | Server → Client | `{ conversationId, messageId }`; emitted to members' personal rooms and conversation room. |
-| `mark_read` | Client → Server | `{ conversationId }`; server applies read-receipt privacy reciprocity and updates eligible messages. |
+| `message_unsent` | Server → Client | { conversationId, messageId }. Routed using the stored message parent and current members. |
+| `mark_read` | Client → Server | { conversationId }. Requires current membership and preserves the reader and sender read-receipt settings. |
 | `messages_read` | Server → Client | `{ conversationId, readerId, messageIds }`; sent to relevant senders and back to reader for device synchronization. |
-| `typing` | Client → Server and Server → Client | Client sends `{ conversationId }`; server emits `{ conversationId, userId }` to eligible online users. |
-| `stop_typing` | Client → Server and Server → Client | Same payload shape as `typing`; privacy-gated. |
+| `typing` | Client → Server and Server → Client | { conversationId } from the client. The server emits { conversationId, userId } to current members who allow online status, provided the authenticated sender also allows it. |
+| `stop_typing` | Client → Server and Server → Client | Same authorization, recipient privacy rules, and payloads as typing. |
 | `user_online` | Server → Client | `{ userId }` when a user's first tracked socket connects, subject to privacy settings. |
 | `user_offline` | Server → Client | `{ userId, lastSeen }` when the last tracked socket disconnects, subject to privacy settings. |
 | `chatRestored` | Server → Client | `{ conversationId }` after sending a message restores a conversation soft-deleted by one or more users. |
@@ -49,7 +49,7 @@ The client hook listens for:
 - `chatRestored`
 - `user_blocked`, `user_unblocked`
 
-`message_edited`, `user_blocked`, and `user_unblocked` are listened for in the client hook, but corresponding emits were not found in the inspected `server/src/socket/handlers.ts` file. Their server-side source may be elsewhere or may be absent in this snapshot; verify before depending on them.
+`message_edited` is emitted by the REST message controller after a successful edit. `user_blocked` and `user_unblocked` are emitted by the REST user controller.
 
 ## Security and correctness requirements
 
@@ -59,3 +59,9 @@ The client hook listens for:
 - Preserve multi-socket presence behavior: a user is only treated as offline after their final socket disconnects.
 - When changing `send_message`, preserve optimistic `tempId` reconciliation and ensure failure paths are communicated to the sender.
 - Keep event payload changes synchronized across server handlers and client listeners/call sites.
+
+## Authorization and delivery
+
+Malformed or unauthorized read and typing requests are ignored. Existing failure events report join, send, and unsend denials without exposing conversation or message existence. Socket membership is verified for each sensitive request. Conversation broadcasts also filter the candidate sockets by database membership, so a socket left in a room after revocation does not receive subsequent events once that revocation is visible to the membership query.
+
+Membership checks and the subsequent writes or broadcasts are separate operations. A revocation concurrent with an in-flight operation can race with its membership snapshot.

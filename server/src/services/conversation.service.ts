@@ -1,3 +1,5 @@
+import { requireConversationAccess } from "./conversationAuthorization.service.js";
+import { AppError } from "../utils/AppError.js";
 import { Conversation } from "../models/conversations.model.js";
 import { ConversationMember } from "../models/conversationMembers.model.js";
 import { Message } from "../models/message.model.js";
@@ -204,28 +206,21 @@ export const getUserConversationsService = async (userId: string, page = 1, limi
 };
 
 export const markAsReadService = async (conversationId: string, userId: string) => {
-  return await ConversationMember.findOneAndUpdate(
-    { conversationId, userId },
+  const conversation = await requireConversationAccess(conversationId, userId);
+  const updated = await ConversationMember.findOneAndUpdate(
+    { conversationId: conversation._id, userId },
     { $set: { lastReadAt: new Date() } },
     { new: true }
   );
+  if (!updated) throw new AppError("Conversation not found", 404);
+  return updated;
 };
 
 export const deleteChatForUserService = async (conversationId: string, userId: string) => {
-  // Validate conversation exists
-  const conversation = await Conversation.findById(conversationId);
-  if (!conversation) {
-    throw Object.assign(new Error("Conversation not found"), { status: 404 });
-  }
-
-  // Validate user is a participant
-  const membership = await ConversationMember.findOne({ conversationId, userId });
-  if (!membership) {
-    throw Object.assign(new Error("You are not a participant of this conversation"), { status: 403 });
-  }
+  const conversation = await requireConversationAccess(conversationId, userId);
 
   // $addToSet prevents duplicate entries
-  await Conversation.findByIdAndUpdate(conversationId, {
+  await Conversation.findByIdAndUpdate(conversation._id, {
     $addToSet: {
       deletedFor: { user: userId, deletedAt: new Date() },
     },

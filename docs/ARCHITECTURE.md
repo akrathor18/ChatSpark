@@ -82,6 +82,10 @@ The database module connects to MongoDB using `MONGO_URI` and sets the database 
 - Socket.IO middleware parses the handshake cookie, reads `token`, verifies it with the JWT utility, and stores the verified user ID on `socket.data.userId`.
 - The frontend also contains NextAuth routes for OAuth and a token-sync route. Inspect these routes before changing OAuth or cookie behavior.
 
+## Conversation authorization
+
+REST message and conversation mutations and socket chat events verify current conversation membership using the authenticated user ID. Message-ID operations authorize against the stored parent conversation. Missing and inaccessible resources share the same HTTP 404 response. Malformed resource IDs return HTTP 400.
+
 ## Persistence and encryption
 
 - MongoDB documents are defined with Mongoose.
@@ -99,11 +103,11 @@ Important: the supplied source contains more than one crypto implementation path
 - A connected client registers into a personal room named `user_<userId>`.
 - A conversation member can join a room named by the conversation ID after a membership check.
 - Presence is tracked in an in-memory `Map` keyed by user ID with a set of socket IDs and privacy settings.
-- The implementation broadcasts messages and selected notifications to conversation rooms and/or personal user rooms.
+- Message sends, edits, and unsends resolve eligible sockets from conversation and/or personal rooms and filter them by database membership before delivery. A socket left in a conversation room after revocation is excluded by this filtering.
 
 ## Known caveats to inspect before relying on documentation
 
 - `server/src/socket/events.ts` is present but empty in the supplied snapshot; event strings are currently defined inline in handlers and client hook.
 - `client/lib/socket.ts` contains a hard-coded Socket.IO server URL. Confirm environment/deployment expectations before changing it.
 - README structure/stack descriptions are not perfectly aligned with package manifests and actual source. Prefer code and manifests.
-- No automated test script is declared in either package manifest.
+- Neither package manifest declares a test script. Run the conversation authorization regression tests from `server/` with `npm run build` followed by `node test/conversationAuthorization.test.mjs`. The tests use Node's built-in test runner and replace MongoDB collection I/O and socket transport with fixtures.
