@@ -54,9 +54,9 @@ app.use("/api/messages", messageRoutes);
 
 // Global error handler — catches multer/middleware errors that bypass controllers
 app.use((err: any, _req: any, res: any, _next: any) => {
-  console.error("Global Error Handler:", err);
+  console.error("HTTP request processing failed");
   const status = err.status || err.statusCode || 500;
-  const message = err.message || "Something went wrong";
+  const message = "Something went wrong";
   res.status(status).json({ success: false, message });
 });
 

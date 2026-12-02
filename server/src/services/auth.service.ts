@@ -1,3 +1,4 @@
+import { AppError } from "../utils/AppError.js";
 import { User } from "../models/user.model.js";
 import { generateToken } from "../utils/jwt.js";
 import crypto from "crypto";
@@ -7,18 +8,20 @@ export const registerUser = async (
     password: string,
     name: string
 ) => {
-    const existingUser = await User.findOne({ email });
+    const normalizedEmail = email.trim().toLowerCase();
+    const existingUser = await findAccountByEmail(normalizedEmail);
 
     if (existingUser) {
-        throw new Error("Email already in use");
+        throw new AppError("Email already in use", 400);
     }
 
-    const user = await User.create({
-        email,
-        password,
-        name,
-        provider: "local",
-    });
+    let user;
+    try {
+        user = await User.create({ email: normalizedEmail, password, name, provider: "local" });
+    } catch (error) {
+        if (isDuplicateKey(error)) throw new AppError("Email already in use", 400);
+        throw error;
+    }
 
     const token = generateToken(user._id.toString());
 
@@ -26,16 +29,16 @@ export const registerUser = async (
 };
 
 export const loginUser = async (email: string, password: string) => {
-    const user = await User.findOne({ email });
+    const user = await findCredentialAccount(email);
 
     if (!user) {
-        throw new Error("Invalid email or password");
+        throw new AppError("Invalid email or password", 400);
     }
 
     const isMatch = await user.comparePassword(password);
 
     if (!isMatch) {
-        throw new Error("Invalid email or password");
+        throw new AppError("Invalid email or password", 400);
     }
 
     const token = generateToken(user._id.toString());
@@ -43,43 +46,76 @@ export const loginUser = async (email: string, password: string) => {
     return { user, token };
 };
 
-export const oauthLoginService = async (data: {
-    name?: string;
-    email?: string;
-    image?: string;
-    provider?: "google" | "github";
-}) => {
-    const { name, email, image, provider } = data;
+function findAccountByEmail(email: string) {
+    return User.findOne({ email }).collation({ locale: "en", strength: 2 });
+}
 
-    if (!email) {
-        throw new Error("Email is required");
+async function findCredentialAccount(email: string) {
+    const normalized = email.trim().toLowerCase();
+    return await User.findOne({ email }) ??
+        (normalized !== email ? await User.findOne({ email: normalized }) : null);
+}
+
+function isDuplicateKey(error: unknown): boolean {
+    return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
+function parseOAuthIdentity(value: unknown) {
+    if (typeof value !== "object" || value === null) {
+        throw new AppError("Invalid OAuth identity", 400);
+    }
+    const { provider, providerAccountId, email, emailVerified, name, image } =
+        value as Record<string, unknown>;
+    if ((provider !== "google" && provider !== "github") ||
+        typeof providerAccountId !== "string" ||
+        !(provider === "github" ? /^[1-9][0-9]{0,254}$/ : /^[A-Za-z0-9_-]{1,255}$/).test(providerAccountId) ||
+        typeof email !== "string" || email.length > 254 ||
+        !/^[^\s@]+@[^\s@]+$/.test(email) || emailVerified !== true) {
+        throw new AppError("Invalid OAuth identity", 400);
     }
 
-    let user = await User.findOne({ email });
+    const displayName = typeof name === "string" ? name.trim().slice(0, 150) : "";
+    const avatar = typeof image === "string" && image.startsWith("https://") && image.length <= 2048
+        ? image
+        : undefined;
+
+    return { provider, providerAccountId, email: email.toLowerCase(), displayName, avatar };
+}
+
+export const oauthLoginService = async (input: unknown) => {
+    const { provider, providerAccountId, email, displayName, avatar } = parseOAuthIdentity(input);
+    const binding = { provider, providerAccountId };
+    let user = await User.findOne(binding);
 
     if (!user) {
-        const userData: any = {
-            email,
-            provider,
-        };
-
-        userData.name = name || email.split("@")[0];
-        if (image) userData.avatar = image;
-
-        user = await User.create(userData);
-    } else {
-        if (image) user.avatar = image;
-        await user.save();
+        const conflict = () => new AppError("This sign-in could not be completed. Use your original sign-in method or contact support.", 409);
+        if (await findAccountByEmail(email)) {
+            // Another request may have completed enrollment after the first lookup.
+            user = await User.findOne(binding);
+            if (!user) throw conflict();
+            return { user, token: generateToken(user._id.toString()) };
+        }
+        await User.init();
+        try {
+            user = await User.create({
+                ...binding,
+                email,
+                name: displayName || email.split("@")[0],
+                avatar,
+            });
+        } catch (error) {
+            if (!isDuplicateKey(error)) throw error;
+            // Concurrent enrollment of this verified identity can safely reuse the winner.
+            user = await User.findOne(binding);
+            if (!user) throw conflict();
+        }
     }
 
-    const token = generateToken(user._id.toString());
-
-    return { user, token };
+    return { user, token: generateToken(user._id.toString()) };
 };
 
-
 export const forgotPasswordService = async (email: string) => {
-    const user = await User.findOne({ email });
+    const user = await findCredentialAccount(email);
 
     // Don't reveal if user exists
     if (!user) return;
@@ -98,7 +134,7 @@ export const forgotPasswordService = async (email: string) => {
 
     const resetUrl = `${process.env.CLIENT_URL}/reset-password/${resetToken}`;
 
-    await sendResetEmail(user.email, resetUrl).catch(console.error);
+    await sendResetEmail(user.email, resetUrl).catch(() => console.error("Password reset delivery failed"));
 };
 
 export const resetPasswordService = async (
@@ -116,7 +152,7 @@ export const resetPasswordService = async (
     });
 
     if (!user) {
-        throw new Error("Invalid or expired token");
+        throw new AppError("Invalid or expired token", 400);
     }
 
     user.password = newPassword; // make sure hashing middleware runs

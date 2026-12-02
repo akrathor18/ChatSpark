@@ -27,7 +27,6 @@ export const useAuthStore = create<AuthState>((set) => ({
             set({ isLoading: false, error: null });
             return true;
         } catch (error) {
-            console.log(error);
 
             set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
@@ -42,7 +41,6 @@ export const useAuthStore = create<AuthState>((set) => ({
             set({ isLoading: false, error: null });
             return true;
         } catch (error) {
-            console.log(error);
 
             set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
@@ -58,7 +56,6 @@ export const useAuthStore = create<AuthState>((set) => ({
             return true;
         }
         catch (error) {
-            console.log(error);
             useProfileStore.getState().clearUser();
             set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;

@@ -62,6 +62,12 @@ A network failure can have several causes. The `transient` field describes wheth
 
 **Observed:** The backend sets an HTTP-only cookie named `token`; HTTP middleware and Socket.IO handshake middleware both verify it. Avoid introducing client-readable token storage without an explicit security review.
 
+### OAuth identity and deleted accounts
+
+The trusted NextAuth callback authenticates to the backend before exchanging a verified provider identity. OAuth accounts use the unique provider and account ID binding. Email matches on unbound accounts require an approved recovery or enrollment flow.
+
+REST and socket authentication require an existing account. Committed account deletion disconnects sockets in the server-managed account room. A request already authenticated can race with deletion. The current socket adapter is local to the server process.
+
 ### Presence and read-receipt privacy reciprocity
 
 **Observed:** Socket handlers gate online status, typing, and read receipts based on privacy settings. The read-receipt logic checks both reader and sender settings. Typing and receipt events are scoped to current conversation members. Preserve these checks when changing realtime behavior.

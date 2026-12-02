@@ -1,7 +1,7 @@
 import NextAuth, { NextAuthOptions } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import GitHubProvider from "next-auth/providers/github";
-import { oauthLogin } from "@/services/auth.service";
+import { exchangeOAuthIdentity } from "./oauth-exchange";
 
 const authOptions: NextAuthOptions = {
   providers: [
@@ -15,22 +15,20 @@ const authOptions: NextAuthOptions = {
     }),
   ],
 
+  logger: {
+    error(code) { console.error("NextAuth error", { code }); },
+    warn(code) { console.warn("NextAuth warning", { code }); },
+    debug() {},
+  },
   callbacks: {
-    async signIn({ user, account }) {
+    async signIn({ user, account, profile }) {
       try {
-        const data = await oauthLogin({
-          name: user.name,
-          email: user.email,
-          image: user.image,
-          provider: account?.provider as "google" | "github" | undefined,
-        });
-
-        (user as { backendToken?: string }).backendToken = (data as { token?: string }).token;
-
+        if (!account) return false;
+        (user as { backendToken?: string }).backendToken = await exchangeOAuthIdentity(account, profile, user);
         return true;
-      } catch (error) {
-        console.error("OAuth backend error:", error);
-        return false;
+      } catch {
+        console.warn("OAuth sign-in could not be completed");
+        return "/sign-in?error=OAuthSignIn";
       }
     },
 
@@ -42,14 +40,10 @@ const authOptions: NextAuthOptions = {
       return token;
     },
 
-    async session({ session, token }) {
-      // Expose the backend token on the session so client can read it
-      (session as { backendToken?: unknown }).backendToken = token.backendToken;
-      return session;
-    },
+
   },
 };
 
 const handler = NextAuth(authOptions);
 
-export { handler as GET, handler as POST };
+export { handler as GET, handler as POST };

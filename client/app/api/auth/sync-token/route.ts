@@ -32,8 +32,8 @@ export async function GET(req: NextRequest) {
 
     const user = await res.json();
     isOnboarded = Boolean(user?.username?.trim());
-  } catch (err) {
-    console.error("[sync-token] Failed:", err);
+  } catch {
+    console.warn("OAuth token sync failed");
     return NextResponse.redirect(new URL("/sign-in", req.url));
   }
 
@@ -47,4 +47,4 @@ export async function GET(req: NextRequest) {
   response.headers.set("Cache-Control", "no-store, max-age=0");
 
   return response;
-}
+}

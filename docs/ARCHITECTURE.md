@@ -84,7 +84,8 @@ The database module connects to MongoDB using `MONGO_URI` and sets the database 
 
 - Credentials registration/login and OAuth login are handled by backend auth routes and services.
 - The backend sets an HTTP-only cookie named `token` with environment-dependent `secure` and `sameSite` options.
-- HTTP auth middleware reads `req.cookies.token` and verifies it with `JWT_SECRET`.
+- HTTP auth middleware verifies the `token` JWT and checks that the account still exists.
+- The NextAuth server callback verifies provider identity and calls the authenticated OAuth exchange. Existing OAuth users resolve through the stable provider binding. See [authentication security deployment](AUTH_SECURITY_DEPLOYMENT.md) for configuration and legacy account handling.
 - Socket.IO middleware parses the handshake cookie, reads `token`, verifies it with the JWT utility, and stores the verified user ID on `socket.data.userId`.
 - The frontend also contains NextAuth routes for OAuth and a token-sync route. Inspect these routes before changing OAuth or cookie behavior.
 

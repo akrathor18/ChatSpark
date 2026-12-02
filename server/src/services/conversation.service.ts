@@ -1,3 +1,4 @@
+import { toConversationParticipant } from "../utils/userDto.js";
 import { requireConversationAccess } from "./conversationAuthorization.service.js";
 import { AppError } from "../utils/AppError.js";
 import { Conversation } from "../models/conversations.model.js";
@@ -58,7 +59,7 @@ export const createConversationService = async (
 
     return {
       conversationId: conversation._id,
-      user: otherMember?.userId || null,
+      user: toConversationParticipant(otherMember?.userId),
       type: conversation.type,
       lastMessage: conversation.lastMessage,
       lastMessageAt: conversation.lastMessageAt,
@@ -113,7 +114,7 @@ export const createConversationService = async (
 
     return {
       conversationId: newConversation._id,
-      user: otherMember?.userId || null,
+      user: toConversationParticipant(otherMember?.userId),
       type: newConversation.type,
       lastMessage: null,
       lastMessageAt: null,
@@ -166,7 +167,7 @@ export const getUserConversationsService = async (userId: string, page = 1, limi
   const memberMap = members.reduce<Record<string, any[]>>((acc, m) => {
     const key = m.conversationId.toString();
     if (!acc[key]) acc[key] = [];
-    acc[key].push(m.userId);
+    acc[key].push(toConversationParticipant(m.userId));
     return acc;
   }, {});
 

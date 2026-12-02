@@ -1,3 +1,6 @@
+import { AppError } from "../utils/AppError.js";
+import { toAccountDto, toNotificationSettings, toPrivacySettings, toPublicProfile, toUserSummary } from "../utils/userDto.js";
+import { disconnectAccountSockets } from "../socket/accountSockets.js";
 import type { Request, Response } from "express";
 import * as userService from "../services/user.service.js";
 import * as blockService from "../services/block.service.js";
@@ -10,10 +13,10 @@ export const searchUsers = async (req: Request, res: Response) => {
 
         const users = await userService.searchUsers(query, currentUserId);
 
-        res.json(users);
-    } catch (error) {
-        console.log(error)
-        res.status(500).json({ message: "Search failed", error: error instanceof Error ? error.message : "Unknown error" });
+        res.json(users.map(toUserSummary));
+    } catch {
+        console.error("User search failed");
+        res.status(500).json({ message: "Search failed", error: "Search failed" });
     }
 };
 
@@ -21,10 +24,10 @@ export const getProfile = async (req: Request, res: Response) => {
     const userId = (req as any).user.id;
     try {
         const user = await userService.getUserProfile(userId);
-        res.status(200).json(user);
+        res.status(200).json(toAccountDto(user));
     }
-    catch (error: any) {
-        res.status(400).json({ message: error.message });
+    catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -40,8 +43,8 @@ export const checkUsername = async (req: Request, res: Response) => {
         const result = await userService.checkUsernameAvailabilityService(username, userId);
 
         res.json(result);
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -58,10 +61,10 @@ export const updateUsername = async (req: Request, res: Response) => {
 
         res.json({
             message: "Username updated",
-            user,
+            user: toAccountDto(user),
         });
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -108,13 +111,12 @@ export const uploadProfilePicController = async (
             message: "Profile picture updated successfully",
             data: result,
         });
-    } catch (error: any) {
-        console.error("Upload Profile Error:", error.message);
-        console.error(error);
+    } catch {
+        console.error("Profile image upload failed");
 
         return res.status(500).json({
             success: false,
-            message: error.message || "Something went wrong",
+            message: "Something went wrong",
         });
     }
 };
@@ -146,11 +148,11 @@ export const removeProfilePicController = async (
             success: true,
             message: "Profile picture removed successfully",
         });
-    } catch (error: any) {
-        console.error("Remove Profile Pic Error:", error.message);
+    } catch {
+        console.error("Profile image removal failed");
         return res.status(500).json({
             success: false,
-            message: error.message || "Something went wrong",
+            message: "Something went wrong",
         });
     }
 };
@@ -164,10 +166,10 @@ export const updateNotificationSettings = async (req: Request, res: Response) =>
 
         res.json({
             message: "Notification settings updated",
-            settings: updateSettings,
+            settings: toNotificationSettings(updateSettings),
         });
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -180,10 +182,10 @@ export const updatePrivacySettings = async (req: Request, res: Response) => {
 
         res.json({
             message: "Privacy settings updated",
-            settings: updateSettings,
+            settings: toPrivacySettings(updateSettings),
         });
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -196,10 +198,10 @@ export const updateProfile = async (req: Request, res: Response) => {
 
         res.json({
             message: "Profile updated successfully",
-            user: updatedUser,
+            user: toAccountDto(updatedUser),
         });
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -215,8 +217,8 @@ export const changePassword = async (req: Request, res: Response) => {
         const result = await userService.changePassword(userId, currentPassword, newPassword);
 
         res.json(result);
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -224,11 +226,11 @@ export const deleteAccount = async (req: Request, res: Response) => {
     try {
         const userId = (req as any).user.id;
 
-        const result = await userService.deleteAccount(userId);
+        const result = await userService.deleteAccount(userId, () => disconnectAccountSockets(io, userId));
 
         res.json(result);
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -242,9 +244,9 @@ export const getUserByUsername = async (req: Request, res: Response) => {
 
         const user = await userService.getUserByUsernameService(username as string);
 
-        res.json(user);
-    } catch (error: any) {
-        res.status(404).json({ message: error.message || "User not found" });
+        res.json(toPublicProfile(user));
+    } catch {
+        res.status(404).json({ message: "User not found" });
     }
 };
 
@@ -254,8 +256,8 @@ export const getMeController = async (req: Request, res: Response) => {
         const data = await userService.getMe(userId);
 
         res.json(data);
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -275,8 +277,8 @@ export const blockUserController = async (req: Request, res: Response) => {
         io.to(`user_${targetId}`).emit("user_blocked", { blockerId: userId, targetId });
 
         res.json(result);
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -296,8 +298,8 @@ export const unblockUserController = async (req: Request, res: Response) => {
         io.to(`user_${targetId}`).emit("user_unblocked", { blockerId: userId, targetId });
 
         res.json(result);
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };
 
@@ -306,8 +308,8 @@ export const getBlockedUsersController = async (req: Request, res: Response) => 
         const userId = (req as any).user.id;
         const blockedUsers = await blockService.getBlockedUsersService(userId);
 
-        res.json(blockedUsers);
-    } catch (error: any) {
-        res.status(400).json({ message: error.message });
+        res.json(blockedUsers.map(toUserSummary));
+    } catch (error) {
+        res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }
 };

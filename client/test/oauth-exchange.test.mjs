@@ -1,0 +1,87 @@
+﻿import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { beforeEach, test } from "node:test";
+import ts from "typescript";
+
+// Next.js supplies the server-only marker. Run the same helper body under Node.
+const source = readFileSync(new URL("../app/api/auth/[...nextauth]/oauth-exchange.ts", import.meta.url), "utf8")
+    .replace('import "server-only";', "");
+const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+});
+const { exchangeOAuthIdentity } = await import("data:text/javascript;base64," + Buffer.from(outputText).toString("base64"));
+
+const base = "https://backend.example.test/api";
+const secret = "fixture-server-only-secret-long-enough";
+const user = { name: "Fixture", email: "different@example.test", image: null };
+const google = { provider: "google", providerAccountId: "google_fixture_100" };
+const googleClaims = { sub: google.providerAccountId, email_verified: true, email: "fixture@example.test" };
+const github = { provider: "github", providerAccountId: "102", access_token: "fixture-github-token" };
+
+beforeEach(t => {
+    const previous = { url: process.env.AUTH_BACKEND_URL, secret: process.env.OAUTH_EXCHANGE_SECRET };
+    process.env.AUTH_BACKEND_URL = base;
+    process.env.OAUTH_EXCHANGE_SECRET = secret;
+    t.after(() => {
+        for (const [name, value] of [["AUTH_BACKEND_URL", previous.url], ["OAUTH_EXCHANGE_SECRET", previous.secret]]) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+    });
+});
+
+function checkExchange(url, options, expectedIdentity) {
+    assert.equal(String(url), `${base}/auth/oauth`);
+    assert.equal(options.headers["X-OAuth-Exchange-Secret"], secret);
+    assert.equal(options.headers.Authorization, undefined);
+    assert.equal(options.redirect, "error");
+    assert.equal(options.cache, "no-store");
+    const identity = JSON.parse(options.body);
+    assert.deepEqual(identity, { ...expectedIdentity, emailVerified: true, name: user.name, image: user.image });
+    assert.ok(!options.body.includes(secret));
+    return Response.json({ token: "backend-token-fixture" });
+}
+
+test("Google exchange uses authenticated subject and verified claim email", async t => {
+    t.mock.method(globalThis, "fetch", async (url, options) => checkExchange(url, options, {
+        provider: "google", providerAccountId: google.providerAccountId, email: googleClaims.email,
+    }));
+    assert.equal(await exchangeOAuthIdentity(google, googleClaims, user), "backend-token-fixture");
+});
+
+test("GitHub exchange uses matching stable ID and an explicitly verified provider email", async t => {
+    const fetchMock = t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (String(url) === "https://api.github.com/user/emails") {
+            assert.equal(options.headers.Authorization, "Bearer fixture-github-token");
+            assert.equal(options.headers["X-OAuth-Exchange-Secret"], undefined);
+            return Response.json([
+                { email: "unverified@example.test", primary: true, verified: false },
+                { email: "verified@example.test", primary: false, verified: true },
+            ]);
+        }
+        return checkExchange(url, options, {
+            provider: "github", providerAccountId: "102", email: "verified@example.test",
+        });
+    });
+    assert.equal(await exchangeOAuthIdentity(github, { id: 102 }, user), "backend-token-fixture");
+    assert.equal(fetchMock.mock.callCount(), 2);
+});
+
+test("missing config and unverified or mismatched claims never reach Render", async t => {
+    const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json([
+        { email: "unverified@example.test", primary: true, verified: false },
+    ]));
+    delete process.env.OAUTH_EXCHANGE_SECRET;
+    await assert.rejects(exchangeOAuthIdentity(google, googleClaims, user), /exchange is unavailable/);
+    process.env.OAUTH_EXCHANGE_SECRET = secret;
+    process.env.AUTH_BACKEND_URL = "http://insecure.example.test/api";
+    await assert.rejects(exchangeOAuthIdentity(google, googleClaims, user), /exchange is unavailable/);
+    process.env.AUTH_BACKEND_URL = base;
+    await assert.rejects(exchangeOAuthIdentity(google, { ...googleClaims, email_verified: false }, user), /could not be verified/);
+    await assert.rejects(exchangeOAuthIdentity(google, { ...googleClaims, sub: "other" }, user), /could not be verified/);
+    await assert.rejects(exchangeOAuthIdentity(github, { id: 103 }, user), /could not be verified/);
+    assert.equal(fetchMock.mock.callCount(), 0);
+    await assert.rejects(exchangeOAuthIdentity(github, { id: 102 }, user), /could not be verified/);
+    assert.equal(fetchMock.mock.callCount(), 1);
+    assert.equal(fetchMock.mock.calls[0].arguments[0], "https://api.github.com/user/emails");
+});

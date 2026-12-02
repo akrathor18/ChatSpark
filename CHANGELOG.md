@@ -15,6 +15,9 @@ in this file.
 ### Fixed
 
 ### Security
+- Authenticate the OAuth exchange server-to-server and bind sign-ins to verified provider account IDs.
+- Allowlist returned user data and remove private message and authentication payloads from application logs.
+- Reject deleted accounts during REST and socket authentication and disconnect their sockets after committed deletion.
 - Require current conversation membership for REST message operations and realtime chat events.
 - Validate reply targets against the parent conversation and hide legacy cross-conversation reply references.
 - Apply bidirectional message blocking to REST and socket sends and restrict realtime delivery to current members.

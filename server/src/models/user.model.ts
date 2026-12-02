@@ -14,6 +14,7 @@ export interface IUser extends Document {
     resetPasswordToken?: string;
     resetPasswordExpires?: Date | null;
     provider: "local" | "google" | "github";
+    providerAccountId?: string;
     isOnline: boolean;
     lastSeen?: Date;
     notificationSettings: {
@@ -86,6 +87,8 @@ const userSchema = new Schema<IUser>(
             default: "local",
         },
 
+        providerAccountId: { type: String, maxlength: 255 },
+
         isOnline: {
             type: Boolean,
             default: false,
@@ -132,6 +135,15 @@ const userSchema = new Schema<IUser>(
     },
     {
         timestamps: true,
+    }
+);
+
+userSchema.index(
+    { provider: 1, providerAccountId: 1 },
+    {
+        name: "unique_oauth_provider_account",
+        unique: true,
+        partialFilterExpression: { providerAccountId: { $type: "string" } },
     }
 );
 

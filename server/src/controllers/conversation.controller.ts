@@ -18,7 +18,7 @@ export const createConversationController = async (req: Request, res: Response) 
         });
 
     } catch (error: any) {
-        console.log(error)
+        console.error("Conversation creation failed")
         res.status(400).json({
             success: false,
             message: error.message

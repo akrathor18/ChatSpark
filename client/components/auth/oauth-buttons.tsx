@@ -1,6 +1,7 @@
 "use client";
 import { Button } from "@/components/ui/button"
 import { signIn } from "next-auth/react";
+import { useEffect, useState } from "react";
 import { Github } from "lucide-react"
 
 async function handleOAuth(provider: "google" | "github") {
@@ -9,8 +10,19 @@ async function handleOAuth(provider: "google" | "github") {
 }
 
 export default function OAuthButtons() {
+  const [oauthFailed, setOAuthFailed] = useState(false);
+
+  useEffect(() => {
+    setOAuthFailed(new URLSearchParams(window.location.search).get("error") === "OAuthSignIn");
+  }, []);
+
   return (
   <div className="mb-6 flex flex-col gap-3">
+          {oauthFailed && (
+            <p role="alert" className="text-sm text-destructive">
+              Social sign-in could not be completed. Try your original sign-in method or contact support.
+            </p>
+          )}
           <Button
             onClick={() => handleOAuth("google")}
             variant="outline"

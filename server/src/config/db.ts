@@ -11,6 +11,9 @@ if (!url) {
 
 mongoose.connect(url, {
     dbName: 'chatspark',
+}).catch(() => {
+    console.error("MongoDB initial connection failed");
+    process.exit(1);
 });
 
 console.log('🟢 Connecting to MongoDB');
@@ -20,8 +23,8 @@ db.on('connected', () => {
     console.log('🟢 Connected to MongoDB successfully!');
 });
 
-db.on('error', (error) => {
-    console.log('🔴 An error occurred:', error);
+db.on('error', () => {
+    console.error("MongoDB connection failed");
 });
 
 db.on('disconnected', () => {

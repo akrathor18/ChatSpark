@@ -1,3 +1,5 @@
+import { AppError } from "../utils/AppError.js";
+import { toAccountDto } from "../utils/userDto.js";
 import * as authServices from "../services/auth.service.js";
 import type { Request, Response } from "express";
 
@@ -24,10 +26,10 @@ export const register = async (req: Request, res: Response) => {
         );
 
         res.cookie("token", token, cookieOptions);
-        res.status(201).json({ user, token });
+        res.status(201).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {
         res.status(400).json({
-            message: error instanceof Error ? error.message : "Registration failed",
+            message: error instanceof AppError ? error.message : "Registration failed",
         });
     }
 };
@@ -39,10 +41,10 @@ export const login = async (req: Request, res: Response) => {
         const { user, token } = await authServices.loginUser(email, password);
 
         res.cookie("token", token, cookieOptions);
-        res.status(200).json({ user, token });
+        res.status(200).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {
         res.status(400).json({
-            message: error instanceof Error ? error.message : "Login failed",
+            message: error instanceof AppError ? error.message : "Login failed",
         });
     }
 };
@@ -52,13 +54,14 @@ export const oauthLogin = async (req: Request, res: Response) => {
         const { user, token } = await authServices.oauthLoginService(req.body);
 
         res.cookie("token", token, cookieOptions);
-        res.status(200).json({ user, token });
+        res.status(200).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {
-        console.error("OAuth login error:", error);
-
-        res.status(500).json({
-            message: error instanceof Error ? error.message : "OAuth login failed",
-        });
+        if (error instanceof AppError) {
+            res.status(error.statusCode).json({ message: error.message });
+            return;
+        }
+        console.error("OAuth exchange processing failed");
+        res.status(500).json({ message: "OAuth sign-in could not be completed" });
     }
 };
 
@@ -74,8 +77,8 @@ export const forgotPassword = async (req: Request, res: Response) => {
         res.status(200).json({
             message: "If this email exists, a reset link has been sent",
         });
-    } catch (error: any) {
-        console.error("Forgot Password Error:", error.message);
+    } catch {
+        console.error("Password reset email request failed");
         res.status(500).json({ error: "Something went wrong" });
     }
 };
@@ -95,10 +98,10 @@ export const resetPassword = async (req: Request, res: Response) => {
         res.status(200).json({
             message: "Password reset successful",
         });
-    } catch (error: any) {
-        console.error("Reset Password Error:", error.message);
+    } catch (error) {
+        if (!(error instanceof AppError)) console.error("Password reset failed");
         res.status(400).json({
-            error: error.message,
+            error: error instanceof AppError ? error.message : "Password reset failed",
         });
     }
 };

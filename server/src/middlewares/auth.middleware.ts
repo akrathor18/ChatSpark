@@ -1,47 +1,27 @@
-import type { Request, Response, NextFunction } from "express";
-import jwt from "jsonwebtoken";
+﻿import type { RequestHandler } from "express";
+import { requireExistingAccount } from "../services/accountAuthentication.service.js";
+import { AppError } from "../utils/AppError.js";
+import { verifyAccountToken } from "../utils/accountToken.js";
 
-const authMiddleware = (
-  req: Request,
-  res: Response,
-  next: NextFunction
-) => {
-  const token = req.cookies?.token;
+const authMiddleware: RequestHandler = async (req, res, next) => {
+    try {
+        const id = verifyAccountToken(req.cookies?.token);
+        await requireExistingAccount(id);
+        Object.assign(req, { user: { id } });
+    } catch (error) {
+        if (error instanceof AppError) {
+            res.status(error.statusCode).json({
+                message: error.message,
+                ...(error.message === "Session expired. Please login again." && { expired: true }),
+            });
+        } else {
+            console.error("Account authentication lookup failed");
+            res.status(503).json({ message: "Authentication service unavailable" });
+        }
+        return;
+    }
 
-  if (!token) {
-    return res.status(401).json({
-      message: "Unauthorized",
-    });
-  }
-
-try {
-  const decoded = jwt.verify(
-    token,
-    process.env.JWT_SECRET as string
-  ) as any;
-
-  (req as any).user = decoded;
-  next();
-} catch (error: any) {
-  if (error.name === "TokenExpiredError") {
-    return res.status(401).json({
-      message: "Session expired. Please login again.",
-      expired: true,
-    });
-  }
-
-  if (error.name === "JsonWebTokenError") {
-    return res.status(403).json({
-      message: "Invalid token.",
-    });
-  }
-
-  console.error("Auth Middleware Error:", error);
-
-  return res.status(500).json({
-    message: "Internal server error.",
-  });
-}
+    next();
 };
 
 export default authMiddleware;

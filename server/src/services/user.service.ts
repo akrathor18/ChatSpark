@@ -39,7 +39,7 @@ export const searchUsers = async (query: string, currentUserId: string) => {
 };
 
 export const getUserProfile = async (userId: string) => {
-    const user = await User.findById(userId).select('-password -__v -provider');
+    const user = await User.findById(userId).select("_id username name email avatar avatarId bio createdAt updatedAt privacySettings notificationSettings");
     return user;
 }
 
@@ -60,7 +60,7 @@ export const updateUsernameService = async (
     const user = await User.findById(userId);
 
     if (!user) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 404);
     }
 
 
@@ -71,7 +71,7 @@ export const updateUsernameService = async (
     const result = await usernameValidation.validateUsername(username, userId);
 
     if (!result.valid) {
-        throw new Error(result.message);
+        throw new AppError(result.message ?? "Invalid username", 400);
     }
 
     if (user.username) {
@@ -97,8 +97,8 @@ export const uploadProfilePic = async ({ userId, file }: { userId: string, file:
     if (user.avatarId) {
         try {
             await cloudinary.uploader.destroy(user.avatarId);
-        } catch (err: any) {          // 👈 fix the unknown type error
-            console.warn("Cloudinary delete failed:", err.message);
+        } catch {          // 👈 fix the unknown type error
+            console.warn("Profile image cleanup failed");
         }
     }
 
@@ -123,8 +123,8 @@ export const removeProfilePic = async (userId: string) => {
     if (user.avatarId) {
         try {
             await cloudinary.uploader.destroy(user.avatarId);
-        } catch (err: any) {
-            console.warn("Cloudinary delete failed:", err.message);
+        } catch {
+            console.warn("Profile image cleanup failed");
         }
     }
 
@@ -142,7 +142,7 @@ export const removeProfilePic = async (userId: string) => {
 
 export const updateNotificationSettings = async (userId: string, settings: any) => {
     const user = await User.findById(userId);
-    if (!user) throw new Error("User not found");
+    if (!user) throw new AppError("User not found", 404);
 
     user.notificationSettings = {
         ...user.notificationSettings,
@@ -155,7 +155,7 @@ export const updateNotificationSettings = async (userId: string, settings: any) 
 
 export const updatePrivacySettings = async (userId: string, settings: any) => {
     const user = await User.findById(userId);
-    if (!user) throw new Error("User not found");
+    if (!user) throw new AppError("User not found", 404);
 
     user.privacySettings = {
         ...user.privacySettings,
@@ -168,15 +168,15 @@ export const updatePrivacySettings = async (userId: string, settings: any) => {
 
 export const changePassword = async (userId: string, currentPassword: string, newPassword: string) => {
     const user = await User.findById(userId);
-    if (!user) throw new Error("User not found");
+    if (!user) throw new AppError("User not found", 404);
 
     if (user.provider !== "local") {
-        throw new Error("Cannot change password for social login accounts");
+        throw new AppError("Cannot change password for social login accounts", 400);
     }
 
     const isMatch = await user.comparePassword(currentPassword);
     if (!isMatch) {
-        throw new Error("Incorrect current password");
+        throw new AppError("Incorrect current password", 400);
     }
 
     user.password = newPassword;
@@ -187,7 +187,7 @@ export const changePassword = async (userId: string, currentPassword: string, ne
 
 export const updateProfileService = async (userId: string, data: { name?: string; bio?: string }) => {
     const user = await User.findById(userId);
-    if (!user) throw new Error("User not found");
+    if (!user) throw new AppError("User not found", 404);
 
     if (data.name) user.name = data.name;
     if (data.bio !== undefined) user.bio = data.bio;
@@ -198,7 +198,7 @@ export const updateProfileService = async (userId: string, data: { name?: string
 
 
 
-export const deleteAccount = async (userId: string) => {
+export const deleteAccount = async (userId: string, onCommitted: () => void) => {
     const session = await mongoose.startSession();
     session.startTransaction();
 
@@ -212,12 +212,10 @@ export const deleteAccount = async (userId: string) => {
         if (user.avatarId) {
             try {
                 await cloudinary.uploader.destroy(user.avatarId);
-            } catch (err: any) {
-                console.warn("Cloudinary delete failed:", err.message);
+            } catch {
+                console.warn("Profile image cleanup failed");
             }
         }
-
-        // Cleanup related data (parallel)
 
         // 1. Find all conversations the user is a member of
         const userConversations = await ConversationMember.find({ userId }).session(session);
@@ -229,11 +227,9 @@ export const deleteAccount = async (userId: string) => {
             if (conversation) {
                 if (conversation.type === "direct") {
                     // Delete entire 1:1 conversation
-                    await Promise.all([
-                        Conversation.findByIdAndDelete(conversationId).session(session),
-                        Message.deleteMany({ conversationId }).session(session),
-                        ConversationMember.deleteMany({ conversationId }).session(session),
-                    ]);
+                    await Conversation.findByIdAndDelete(conversationId).session(session);
+                    await Message.deleteMany({ conversationId }).session(session);
+                    await ConversationMember.deleteMany({ conversationId }).session(session);
                 } else {
                     // Group chat: just remove the member mapping
                     await ConversationMember.deleteOne({ _id: memberRecord._id }).session(session);
@@ -248,17 +244,15 @@ export const deleteAccount = async (userId: string) => {
         await User.findByIdAndDelete(userId).session(session);
 
         await session.commitTransaction();
-        session.endSession();
-
-        return {
-            success: true,
-            message: "Account deleted successfully",
-        };
     } catch (error) {
         await session.abortTransaction();
-        session.endSession();
         throw error;
+    } finally {
+        await session.endSession().catch(() => console.error("Account deletion session cleanup failed"));
     }
+
+    onCommitted();
+    return { success: true, message: "Account deleted successfully" };
 };
 
 export const getUserByUsernameService = async (username: string) => {
@@ -266,7 +260,7 @@ export const getUserByUsernameService = async (username: string) => {
         .select("_id username name avatar bio isOnline lastSeen createdAt privacySettings");
 
     if (!user) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 404);
     }
 
     return user;
@@ -277,7 +271,7 @@ export const getMe = async (userId: string) => {
     const user = await User.findById(userId).select("username email");
 
     if (!user) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 404);
     }
 
     return {

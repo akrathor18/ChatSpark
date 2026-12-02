@@ -35,7 +35,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
             
             const res: any = await messageService.fetchMessages(conversationId, { limit: MESSAGES_LIMIT });
             
-            console.log(`Store: Fetched ${res?.length || 0} initial messages for ${conversationId}`, res);
+            console.log(`Store: Fetched ${res?.length || 0} initial messages for ${conversationId}`);
             
             const messageList = Array.isArray(res) 
                 ? res 
@@ -77,7 +77,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
             const before = oldestMessage.createdAt;
 
             if (!before) {
-                console.warn("Store: Cannot fetch older, oldest message missing createdAt", oldestMessage);
+                console.warn("Store: Cannot fetch older, oldest message missing createdAt");
                 return;
             }
 
@@ -93,7 +93,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
                 ? res 
                 : (Array.isArray(res?.data) ? res.data : []);
 
-            console.log(`Store: Fetched ${olderMessages.length} older messages`, olderMessages);
+            console.log(`Store: Fetched ${olderMessages.length} older messages`);
 
             set((state) => ({
                 messages: {

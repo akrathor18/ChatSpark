@@ -1,14 +1,15 @@
+import { AppError } from "../utils/AppError.js";
 import { User } from "../models/user.model.js";
 import mongoose from "mongoose";
 
 export const blockUserService = async (blockerId: string, targetId: string) => {
     if (blockerId === targetId) {
-        throw new Error("Cannot block yourself");
+        throw new AppError("Cannot block yourself", 400);
     }
 
     const target = await User.findById(targetId);
     if (!target) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 400);
     }
 
     // $addToSet prevents duplicates
@@ -21,7 +22,7 @@ export const blockUserService = async (blockerId: string, targetId: string) => {
 
 export const unblockUserService = async (blockerId: string, targetId: string) => {
     if (blockerId === targetId) {
-        throw new Error("Cannot unblock yourself");
+        throw new AppError("Cannot unblock yourself", 400);
     }
 
     await User.findByIdAndUpdate(blockerId, {
@@ -37,7 +38,7 @@ export const getBlockedUsersService = async (userId: string) => {
         .select("blockedUsers");
 
     if (!user) {
-        throw new Error("User not found");
+        throw new AppError("User not found", 400);
     }
 
     return user.blockedUsers || [];

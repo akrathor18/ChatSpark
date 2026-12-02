@@ -45,6 +45,10 @@ The schema defines `comparePassword()` and a pre-save password hashing hook.
 
 Model is registered as `conversation` in the supplied source.
 
+### OAuth account binding
+
+User documents may carry a `providerAccountId` string. The `unique_oauth_provider_account` index is a unique compound index on `provider` and `providerAccountId`, with a partial filter that includes string provider IDs. Credentials users and legacy OAuth users without a binding are outside the index. The provider account ID is internal and excluded from account and participant responses.
+
 ### ConversationMember (`server/src/models/conversationMembers.model.ts`)
 
 | Field | Type / behavior | Notes |

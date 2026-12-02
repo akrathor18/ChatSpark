@@ -7,9 +7,8 @@ const brevo = new BrevoClient({
 export const sendResetEmail = async (
   email: string,
   resetLink: string
-): Promise<any> => {
-  try {
-    const response = await brevo.transactionalEmails.sendTransacEmail({
+): Promise<void> => {
+    await brevo.transactionalEmails.sendTransacEmail({
       sender: {
         name: "ChatSpark",
         email: "ashishkunar678@gmail.com",
@@ -28,10 +27,4 @@ export const sendResetEmail = async (
       `,
     });
 
-    console.log("Email sent:", response);
-    return response;
-  } catch (error) {
-    console.error(error);
-    throw error;
-  }
 };

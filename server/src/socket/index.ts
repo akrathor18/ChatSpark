@@ -1,58 +1,41 @@
-import { Server } from "socket.io";
+﻿import type { Server } from "socket.io";
+import { requireExistingAccount } from "../services/accountAuthentication.service.js";
+import { AppError } from "../utils/AppError.js";
+import { verifyAccountToken } from "../utils/accountToken.js";
+import { accountSocketRoom } from "./accountSockets.js";
 import { registerHandlers } from "./handlers.js";
-import { verifyToken } from "../utils/jwt.js";
+
+function socketToken(cookieHeader: string | undefined) {
+    const tokenCookie = cookieHeader?.split(";").map(cookie => cookie.trim())
+        .find(cookie => cookie.startsWith("token="));
+    try {
+        return tokenCookie && decodeURIComponent(tokenCookie.slice("token=".length));
+    } catch {
+        throw new AppError("Unauthorized", 401);
+    }
+}
 
 export const initSocket = (io: Server) => {
-  // Authenticate every socket connection before allowing it
-  io.use((socket, next) => {
-    try {
-      const cookieHeader = socket.handshake.headers.cookie;
+    io.use(async (socket, next) => {
+        let room: string | undefined;
+        try {
+            const userId = verifyAccountToken(socketToken(socket.handshake.headers.cookie));
+            await requireExistingAccount(userId);
+            room = accountSocketRoom(userId);
+            await socket.join(room);
+            // Recheck after joining the deletion broadcast room, before enabling handlers.
+            await requireExistingAccount(userId);
+            socket.data.userId = userId;
+        } catch (error) {
+            if (room) await socket.leave(room);
+            if (!(error instanceof AppError)) console.error("Socket authentication lookup failed");
+            next(new Error(error instanceof AppError ? "Unauthorized" : "Authentication service unavailable"));
+            return;
+        }
+        next();
+    });
 
-      if (!cookieHeader) {
-        return next(new Error("Unauthorized"));
-      }
-
-      const cookies = Object.fromEntries(
-        cookieHeader
-          .split(";")
-          .map((cookie) => cookie.trim())
-          .map((cookie) => {
-            const index = cookie.indexOf("=");
-
-            return [
-              cookie.substring(0, index),
-              decodeURIComponent(cookie.substring(index + 1)),
-            ];
-          })
-      );
-
-      const token = cookies.token;
-
-      if (!token) {
-        return next(new Error("Unauthorized"));
-      }
-
-      const decoded = verifyToken(token);
-
-      if (!decoded || typeof decoded !== "object" || !("id" in decoded)) {
-        return next(new Error("Unauthorized"));
-      }
-
-      // Store VERIFIED identity on the socket
-      socket.data.userId = decoded.id;
-
-      next();
-    } catch (error) {
-      console.error("Socket authentication error:", error);
-      next(new Error("Unauthorized"));
-    }
-  });
-
-  io.on("connection", (socket) => {
-    console.log(
-      `Authenticated socket connected: ${socket.id} (user: ${socket.data.userId})`
-    );
-
-    registerHandlers(io, socket);
-  });
+    io.on("connection", socket => {
+        registerHandlers(io, socket);
+    });
 };
