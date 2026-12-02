@@ -1,5 +1,7 @@
 "use client"
 
+import { getApiErrorMessage } from "@/api/api-error"
+
 import { useState, use } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -97,16 +99,7 @@ export default function ResetPasswordPage({
         } catch (error: unknown) {
             console.error("Reset password error:", error)
 
-            const err = error as { response?: { data?: { error?: string, message?: string } }, message?: string };
-
-            // The Axios interceptor rejects with a plain string message
-            const serverMessage: string =
-                typeof error === "string"
-                    ? error
-                    : err?.response?.data?.error ||
-                      err?.response?.data?.message ||
-                      err?.message ||
-                      "Something went wrong"
+            const serverMessage = getApiErrorMessage(error)
 
             const msg = serverMessage.toLowerCase()
 

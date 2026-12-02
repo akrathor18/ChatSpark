@@ -40,6 +40,12 @@ Shared concerns include:
 
 The exact UI/store behavior should be rechecked in `client/features/chat/hooks/useChatSocket.ts` and the two chat stores before changing this flow.
 
+## Frontend API errors
+
+The shared Axios client unwraps successful responses to `response.data` and normalizes failures to `ApiError`. Its fields are `message`, `kind`, optional `status` and `backendCode`, optional `retryAfterMs`, and `transient`. Use `isApiError` to narrow an unknown catch value and `getApiErrorMessage` when writing user-facing string state. Rethrow the same error when the caller needs its metadata.
+
+An HTTP 401 still calls the existing token-cookie cleanup and redirects browser requests to `/sign-in`. Cancellation, timeout, network failure, and HTTP failures have separate classifications.
+
 ## Backend architecture
 
 The backend is an Express application bootstrapped in `server/src/index.ts`.
@@ -110,4 +116,5 @@ Important: the supplied source contains more than one crypto implementation path
 - `server/src/socket/events.ts` is present but empty in the supplied snapshot; event strings are currently defined inline in handlers and client hook.
 - `client/lib/socket.ts` contains a hard-coded Socket.IO server URL. Confirm environment/deployment expectations before changing it.
 - README structure/stack descriptions are not perfectly aligned with package manifests and actual source. Prefer code and manifests.
+- Run the frontend API error regression suite from `client/` with `node test/api-error.test.mjs` on Node.js 22.15 or later. It uses the existing TypeScript compiler and the built-in Node test runner.
 - Neither package manifest declares a test script. Run the conversation authorization regression tests from `server/` with `npm run build` followed by `node test/conversationAuthorization.test.mjs`. The tests use Node's built-in test runner and replace MongoDB collection I/O and socket transport with fixtures.

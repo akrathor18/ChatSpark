@@ -1,5 +1,7 @@
 "use client"
 
+import { getApiErrorMessage, isApiError } from "@/api/api-error"
+
 import { useState, useRef, useEffect, useCallback } from "react"
 import { useRouter } from "next/navigation"
 import { useForm } from "react-hook-form"
@@ -251,6 +253,7 @@ export function ProfileContainer() {
   const onSubmit = async (data: ProfileFormData) => {
     setIsSaving(true)
     setErrorMsg(null)
+    let apiFailureMessage = "Failed to update profile"
     try {
       // 1. Update Name and Bio
       await updateProfile({
@@ -263,14 +266,15 @@ export function ProfileContainer() {
       const cleanOldUsername = user?.username?.trim()?.toLowerCase()
 
       if (cleanNewUsername !== cleanOldUsername) {
+        apiFailureMessage = "Failed to update username"
         await updateUsername(data.username)
       }
 
       setSaved(true)
       setTimeout(() => setSaved(false), 2000)
-    } catch (error: any) {
+    } catch (error) {
       console.error("Save failed:", error)
-      setErrorMsg(error.message || "An unexpected error occurred")
+      setErrorMsg(isApiError(error) ? apiFailureMessage : getApiErrorMessage(error, "An unexpected error occurred"))
     } finally {
       setIsSaving(false)
     }

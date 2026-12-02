@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "@/api/api-error";
 import { create } from "zustand";
 import * as messageService from "@/features/chat/services/message.service";
 
@@ -6,7 +7,7 @@ interface MessageState {
     isLoading: boolean;
     isLoadingOlder: boolean;
     hasMore: Record<string, boolean>;
-    error: any;
+    error: string | null;
     fetchMessages: (conversationId: string) => Promise<void>;
     fetchOlderMessages: (conversationId: string) => Promise<void>;
     addMessage: (msg: any) => void;
@@ -52,9 +53,9 @@ export const useMessageStore = create<MessageState>((set, get) => ({
                 isLoading: false
             }));
 
-        } catch (error: any) {
+        } catch (error) {
             console.error("Store: fetchMessages error", error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
         }
     },
 
@@ -106,7 +107,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
                 isLoadingOlder: false
             }));
 
-        } catch (error: any) {
+        } catch (error) {
             console.error("Store: fetchOlderMessages error", error);
             set({ isLoadingOlder: false });
         }

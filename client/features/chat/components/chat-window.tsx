@@ -454,8 +454,8 @@ const MessageItem = memo(({
     try {
       await onEditMessage?.(message.id, trimmed)
       setIsEditing(false)
-    } catch (err: any) {
-      setEditError(err?.response?.data?.message || "Failed to update message. Please try again.")
+    } catch {
+      setEditError("Failed to update message. Please try again.")
     } finally {
       setIsSaving(false)
     }

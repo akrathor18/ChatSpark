@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "@/api/api-error";
 import { create } from "zustand";
 import * as authService from "@/services/auth.service"
 import { useProfileStore } from "@/features/profile/store/useProfileStore";
@@ -5,7 +6,7 @@ import { signOut } from "next-auth/react"; // clear next-auth session on logout
 import { setCookie, deleteCookie } from "cookies-next";
 interface AuthState {
     isLoading: boolean;
-    error: any
+    error: string | null
     login: (email: string, password: string) => Promise<boolean>;
     register: (name: string, email: string, password: string) => Promise<boolean>;
     logout: () => Promise<boolean>;
@@ -25,10 +26,10 @@ export const useAuthStore = create<AuthState>((set) => ({
             useProfileStore.getState().setUser(res.user);
             set({ isLoading: false, error: null });
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.log(error);
 
-            set({ isLoading: false, error: error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
         }
     },
@@ -40,10 +41,10 @@ export const useAuthStore = create<AuthState>((set) => ({
             useProfileStore.getState().setUser(res.user);
             set({ isLoading: false, error: null });
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.log(error);
 
-            set({ isLoading: false, error: error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
         }
     },
@@ -56,10 +57,10 @@ export const useAuthStore = create<AuthState>((set) => ({
             set({ isLoading: false, error: null });
             return true;
         }
-        catch (error: any) {
+        catch (error) {
             console.log(error);
             useProfileStore.getState().clearUser();
-            set({ isLoading: false, error: error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
         }
         finally {

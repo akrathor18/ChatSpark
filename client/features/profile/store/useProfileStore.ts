@@ -1,3 +1,4 @@
+import { getApiErrorMessage, isApiError } from "@/api/api-error";
 import { create } from "zustand";
 import * as profileService from "../services/profile.service";
 
@@ -8,7 +9,7 @@ interface ProfileState {
     isUploadingAvatar: boolean;
     usernameAvailable: boolean | null;
     usernameMessage: string | null;
-    error: any;
+    error: string | null;
     getProfile: () => Promise<void>;
     checkUsername: (username: string) => Promise<void>;
     updateUsername: (username: string) => Promise<boolean>;
@@ -37,9 +38,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             set({ isLoading: true, error: null });
             const res: any = await profileService.getProfile();
             set({ user: res, isLoading: false });
-        } catch (error: any) {
+        } catch (error) {
             console.error("Get Profile Error:", error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
         }
     },
 
@@ -60,13 +61,13 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
                 usernameMessage: res.message,
                 isCheckingUsername: false 
             });
-        } catch (error: any) {
+        } catch (error) {
             console.error("Check Username Error:", error);
             set({ 
                 isCheckingUsername: false, 
                 usernameAvailable: false, 
-                usernameMessage: error.response?.data?.message || "Error checking username",
-                error 
+                usernameMessage: "Error checking username",
+                error: getApiErrorMessage(error)
             });
         }
     },
@@ -85,10 +86,14 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             }
             
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Update Username Error:", error);
-            const message = error.response?.data?.message || error.message || "Failed to update username";
+            const fallback = "Failed to update username";
+            const message = isApiError(error) || !(error instanceof Error)
+                ? fallback
+                : getApiErrorMessage(error, fallback);
             set({ isLoading: false, error: message });
+            if (isApiError(error)) throw error;
             throw new Error(message);
         }
     },
@@ -107,10 +112,14 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             }
             
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Update Profile Error:", error);
-            const message = error.response?.data?.message || error.message || "Failed to update profile";
+            const fallback = "Failed to update profile";
+            const message = isApiError(error) || !(error instanceof Error)
+                ? fallback
+                : getApiErrorMessage(error, fallback);
             set({ isLoading: false, error: message });
+            if (isApiError(error)) throw error;
             throw new Error(message);
         }
     },
@@ -132,9 +141,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             }
 
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Upload Profile Pic Error:", error);
-            set({ isUploadingAvatar: false, error });
+            set({ isUploadingAvatar: false, error: getApiErrorMessage(error) });
             return false;
         }
     },
@@ -156,9 +165,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             }
 
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Remove Profile Pic Error:", error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
         }
     },
@@ -180,9 +189,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             }
 
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Update Notification Settings Error:", error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
         }
     },
@@ -204,9 +213,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             }
 
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Update Privacy Settings Error:", error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
         }
     },
@@ -217,9 +226,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             await profileService.changePassword(data);
             set({ isLoading: false });
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Change Password Error:", error);
-            set({ isLoading: false, error: error.response?.data?.message || "Password update failed" });
+            set({ isLoading: false, error: "Password update failed" });
             return false;
         }
     },
@@ -230,9 +239,9 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
             await profileService.deleteAccount();
             set({ user: null, isLoading: false });
             return true;
-        } catch (error: any) {
+        } catch (error) {
             console.error("Delete Account Error:", error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             return false;
         }
     },

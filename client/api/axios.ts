@@ -1,5 +1,6 @@
 import axios from "axios";
 import { deleteCookie } from "cookies-next";
+import { normalizeApiError } from "./api-error";
 
 const api = axios.create({
     baseURL: process.env.NEXT_PUBLIC_API_URL,
@@ -7,29 +8,20 @@ const api = axios.create({
     timeout: 10000,
 });
 
+// Use Axios's async chain so pre-dispatch cancellation reaches the response interceptor.
+api.interceptors.request.use(config => config);
+
 api.interceptors.response.use(
     (response) => response.data,
-    (error) => {
-        const status = error.response?.status;
-        const data = error.response?.data;
-
-        if (status === 401) {
-            // Session expired or not authenticated
+    (error: unknown) => {
+        const failure = normalizeApiError(error);
+        if (failure.status === 401) {
             deleteCookie("token");
-
             if (typeof window !== "undefined") {
-
                 window.location.href = "/sign-in";
             }
         }
-
-        const message =
-            error.response?.data?.error ||
-            error.response?.data?.message ||
-            error.message ||
-            "Something went wrong";
-
-        return Promise.reject(message);
+        return Promise.reject(failure);
     }
 );
 

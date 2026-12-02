@@ -50,6 +50,12 @@ This file records decisions or implementation patterns evidenced by the supplied
 
 **Observed:** Unsend requires current membership and sender ownership. It sets `isUnsent` and clears encrypted content fields. Delete-for-me adds the requesting user's ID to `Message.deletedFor`. Conversation deletion is represented separately in `Conversation.deletedFor`.
 
+### Structured frontend API errors
+
+The Axios boundary preserves selected error metadata. The backend's string `error` field takes precedence over its string `message` field. The normalized error carries neither raw Axios request configuration nor full response bodies. Retry timing uses a readable `Retry-After` header in integer seconds or HTTP-date form and falls back to the backend's numeric `retryAfter` field in seconds. The client ignores negative, invalid, expired, and over-seven-day retry delays.
+
+A network failure can have several causes. The `transient` field describes whether a failure may clear. The client makes one attempt per API call, including message writes.
+
 ## Authentication and privacy
 
 ### Cookie-based JWT

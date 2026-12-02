@@ -10,6 +10,7 @@ in this file.
 - AGENTS.md with development guidelines.
 
 ### Changed
+- Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
 

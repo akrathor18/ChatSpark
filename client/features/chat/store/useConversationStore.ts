@@ -1,3 +1,4 @@
+import { getApiErrorMessage } from "@/api/api-error";
 import { create } from "zustand";
 import * as conversationService from "@/features/chat/services/conversation.service";
 import * as profileService from "@/features/profile/services/profile.service";
@@ -7,7 +8,7 @@ interface ConversationState {
     selectedConversationId: string | null;
     selectedConversationUser: any | null;
     isLoading: boolean;
-    error: any;
+    error: string | null;
     userStatus: {
         [userId: string]: {
             online: boolean;
@@ -70,9 +71,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
                 isLoading: false,
             });
 
-        } catch (error: any) {
+        } catch (error) {
             console.error("ConversationStore: fetchConversations error", error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             throw error;
         }
     },
@@ -103,9 +104,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             }));
 
             return newConv;
-        } catch (error: any) {
+        } catch (error) {
             console.log(error);
-            set({ isLoading: false, error });
+            set({ isLoading: false, error: getApiErrorMessage(error) });
             throw error;
         }
     },
