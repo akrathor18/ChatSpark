@@ -13,6 +13,7 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Debounce username availability checks and cancel superseded requests in profile and onboarding.
 
 ### Security
 - Keep backend JWTs out of browser auth responses and redirect URLs using a same-origin gateway and server-set session cookies.

@@ -221,3 +221,26 @@ test("failed optimistic chat deletion restores the conversation", async t => {
     assert.deepEqual(optimisticConversations, []);
     assert.deepEqual(useConversationStore.getState().conversations, [previous]);
 });
+
+test("an aborted username check cannot overwrite a newer result", async () => {
+    let completeOld;
+    api.defaults.adapter = config => {
+        const respond = available => ({ data: { available, message: "Fixture" }, status: 200, statusText: "OK", headers: {}, config });
+        if (config.params.username === "older") {
+            return new Promise(resolve => { completeOld = () => resolve(respond(false)); });
+        }
+        return Promise.resolve(respond(true));
+    };
+    const { checkUsername } = useProfileStore.getState();
+    const controller = new AbortController();
+    const old = checkUsername("older", controller.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof completeOld, "function");
+    controller.abort();
+    await checkUsername("newer");
+    completeOld();
+    await old;
+    assert.equal(useProfileStore.getState().usernameAvailable, true);
+    assert.equal(useProfileStore.getState().usernameCheckValue, "newer");
+    assert.equal(useProfileStore.getState().isCheckingUsername, false);
+});

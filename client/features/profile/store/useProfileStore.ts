@@ -7,11 +7,12 @@ interface ProfileState {
     isLoading: boolean;
     isCheckingUsername: boolean;
     isUploadingAvatar: boolean;
+    usernameCheckValue: string;
     usernameAvailable: boolean | null;
     usernameMessage: string | null;
     error: string | null;
     getProfile: () => Promise<void>;
-    checkUsername: (username: string) => Promise<void>;
+    checkUsername: (username: string, signal?: AbortSignal) => Promise<void>;
     updateUsername: (username: string) => Promise<boolean>;
     updateProfile: (data: { name: string, bio: string }) => Promise<boolean>;
     uploadProfilePic: (file: File) => Promise<boolean>;
@@ -29,6 +30,7 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
     isLoading: false,
     isCheckingUsername: false,
     isUploadingAvatar: false,
+    usernameCheckValue: "",
     usernameAvailable: null,
     usernameMessage: null,
     error: null,
@@ -48,20 +50,23 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
 
     clearUser: () => set({ user: null }),
 
-    checkUsername: async (username: string) => {
+    checkUsername: async (username, signal) => {
+        if (signal?.aborted) return;
         if (!username) {
-            set({ usernameAvailable: null, isCheckingUsername: false });
+            set({ usernameCheckValue: "", usernameAvailable: null, usernameMessage: null, isCheckingUsername: false });
             return;
         }
         try {
-            set({ isCheckingUsername: true, error: null, usernameMessage: null, usernameAvailable: null });
-            const res: any = await profileService.checkUsername(username);
+            set({ usernameCheckValue: username, isCheckingUsername: true, error: null, usernameMessage: null, usernameAvailable: null });
+            const res = await profileService.checkUsername(username, signal);
+            if (signal?.aborted) return;
             set({ 
                 usernameAvailable: res.available, 
                 usernameMessage: res.message,
                 isCheckingUsername: false 
             });
         } catch (error) {
+            if (signal?.aborted) return;
             console.error("Check Username Error:", error);
             set({ 
                 isCheckingUsername: false, 

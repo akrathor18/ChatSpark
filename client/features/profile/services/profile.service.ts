@@ -12,8 +12,8 @@ export const updateProfile = async (data: { name: string, bio: string }) => {
     return api.patch("/users/profile", data);
 }
 
-export const checkUsername = async (username: string) => {
-    return api.get(`/users/check-username?username=${username}`);
+export const checkUsername = async (username: string, signal?: AbortSignal) => {
+    return api.get<unknown, { available: boolean; message: string }>("/users/check-username", { params: { username }, signal });
 }
 
 export const uploadProfilePic = async (file: File) => {

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback, useRef } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useUsernameAvailability } from "@/features/profile/hooks/useUsernameAvailability"
 import { useProfile } from "@/features/profile/hooks/useProfile"
 
 type UsernameStatus = "idle" | "checking" | "available" | "taken" | "invalid"
@@ -28,14 +29,10 @@ export default function OnboardingPage() {
     user,
     isLoading,
     getProfile,
-    checkUsername: checkUsernameStore,
     updateUsername,
     updateProfile,
     uploadProfilePic,
-    isCheckingUsername,
     isUploadingAvatar,
-    usernameAvailable,
-    usernameMessage,
   } = useProfile()
   const router = useRouter()
   const [username, setUsername] = useState("")
@@ -161,6 +158,9 @@ export default function OnboardingPage() {
     validationRules.startsEndsWithAlphanumeric &&
     validationRules.noConsecutiveUnderscores
 
+  const { isCheckingUsername, usernameAvailable, usernameMessage } =
+    useUsernameAvailability(username, touched && !!user && username !== user.username)
+
   const status: UsernameStatus = isCheckingUsername
     ? "checking"
     : !username || !touched || username === user?.username
@@ -172,21 +172,6 @@ export default function OnboardingPage() {
           : usernameAvailable === false
             ? "taken"
             : "idle"
-
-  const checkUsername = useCallback(async (value: string) => {
-    if (!value || value.length < 3) return
-    if (!(/^[a-z0-9](?!.*__)[a-z0-9_]*[a-z0-9]$|^[a-z0-9]$/.test(value))) return
-    checkUsernameStore(value)
-  }, [checkUsernameStore])
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (username && touched) {
-        checkUsername(username)
-      }
-    }, 500)
-    return () => clearTimeout(timer)
-  }, [username, touched, checkUsername])
 
   const handleUsernameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "")

@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation"
 import { useForm } from "react-hook-form"
 import { User as UserIcon, Bell, Shield, Lock, Palette } from "lucide-react"
 
+import { useUsernameAvailability } from "../hooks/useUsernameAvailability"
 import { useProfile } from "../hooks/useProfile"
 import { ProfileHeader } from "../components/ProfileHeader"
 import { Sidebar, MobileSidebar } from "../components/Sidebar"
@@ -41,7 +42,6 @@ export function ProfileContainer() {
     user,
     isLoading,
     getProfile,
-    checkUsername,
     updateUsername,
     updateProfile,
     uploadProfilePic,
@@ -50,10 +50,7 @@ export function ProfileContainer() {
     updatePrivacySettings,
     changePassword,
     deleteAccount,
-    isCheckingUsername,
     isUploadingAvatar,
-    usernameAvailable,
-    usernameMessage,
   } = useProfile()
 
   // Form setup
@@ -75,21 +72,8 @@ export function ProfileContainer() {
 
   const watchedUsername = watch("username")
 
-  // Debounced username check
-  useEffect(() => {
-    if (watchedUsername === user?.username) return
-    if (!watchedUsername || watchedUsername.length < 3) return
-
-    // Server-side rules check before calling API
-    const isValidFormat = /^[a-z0-9](?!.*__)[a-z0-9_]*[a-z0-9]$|^[a-z0-9]$/.test(watchedUsername)
-    if (!isValidFormat) return
-
-    const timer = setTimeout(() => {
-      checkUsername(watchedUsername)
-    }, 300)
-
-    return () => clearTimeout(timer)
-  }, [watchedUsername, user?.username, checkUsername])
+  const { isCheckingUsername, usernameAvailable, usernameMessage } =
+    useUsernameAvailability(watchedUsername, !!user && watchedUsername !== user.username)
 
   // Settings state
   const [settings, setSettings] = useState<SettingsState>({
@@ -176,16 +160,6 @@ export function ProfileContainer() {
       setAvatarError("Failed to remove profile picture. Please try again.")
     }
   }
-
-  // Username validation
-  useEffect(() => {
-    if (watchedUsername && watchedUsername !== user?.username) {
-      const timeout = setTimeout(() => {
-        checkUsername(watchedUsername)
-      }, 500)
-      return () => clearTimeout(timeout)
-    }
-  }, [watchedUsername, user?.username, checkUsername])
 
   const onUpdateNotificationSettings = async (newSettings: Partial<SettingsState>) => {
     const updated = { ...settings, ...newSettings }
