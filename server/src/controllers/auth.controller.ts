@@ -3,18 +3,6 @@ import { toAccountDto } from "../utils/userDto.js";
 import * as authServices from "../services/auth.service.js";
 import type { Request, Response } from "express";
 
-import type { CookieOptions } from "express";
-
-const cookieOptions: CookieOptions = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite:
-        process.env.NODE_ENV === "production"
-            ? "none"
-            : "lax",
-    maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
-};
-
 export const register = async (req: Request, res: Response) => {
     try {
         const { email, password, name } = req.body;
@@ -25,7 +13,6 @@ export const register = async (req: Request, res: Response) => {
             name
         );
 
-        res.cookie("token", token, cookieOptions);
         res.status(201).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {
         res.status(400).json({
@@ -40,7 +27,6 @@ export const login = async (req: Request, res: Response) => {
 
         const { user, token } = await authServices.loginUser(email, password);
 
-        res.cookie("token", token, cookieOptions);
         res.status(200).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {
         res.status(400).json({
@@ -53,7 +39,6 @@ export const oauthLogin = async (req: Request, res: Response) => {
     try {
         const { user, token } = await authServices.oauthLoginService(req.body);
 
-        res.cookie("token", token, cookieOptions);
         res.status(200).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {
         if (error instanceof AppError) {
@@ -66,7 +51,6 @@ export const oauthLogin = async (req: Request, res: Response) => {
 };
 
 export const logout = (req: Request, res: Response) => {
-    res.clearCookie("token", cookieOptions);
     res.status(200).json({ message: "Logged out successfully" });
 };
 
@@ -105,16 +89,3 @@ export const resetPassword = async (req: Request, res: Response) => {
         });
     }
 };
-
-export const setOAuthCookie = (req: Request, res: Response) => {
-    const token = req.query.token as string;
-    const redirectUrl = req.query.redirect as string || "https://chatspark-dev.vercel.app/chat";
-
-    if (!token) {
-        res.status(400).send("No token provided");
-        return;
-    }
-
-    res.cookie("token", token, cookieOptions);
-    res.redirect(redirectUrl);
-};

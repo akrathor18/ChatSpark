@@ -7,7 +7,7 @@ Event names are currently written inline in `server/src/socket/handlers.ts` and 
 ## Connection and rooms
 
 - The Socket.IO server is created in `server/src/index.ts`.
-- `server/src/socket/index.ts` authenticates the handshake using the `token` cookie and JWT verification before registering handlers.
+- `server/src/socket/index.ts` consumes a single-use connection ticket before registering handlers. The client requests a fresh ticket through the authenticated same-origin gateway and sends it in the Socket.IO auth payload.
 - The server checks account existence during the handshake and after joining the server-managed deletion room. Account deletion disconnects that account's sockets after the transaction commits.
 - After connection, the client emits `register_user` and `get_online_users`.
 - `register_user` joins the personal room `user_<userId>`.

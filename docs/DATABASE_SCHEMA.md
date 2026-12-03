@@ -49,6 +49,10 @@ Model is registered as `conversation` in the supplied source.
 
 User documents may carry a `providerAccountId` string. The `unique_oauth_provider_account` index is a unique compound index on `provider` and `providerAccountId`, with a partial filter that includes string provider IDs. Credentials users and legacy OAuth users without a binding are outside the index. The provider account ID is internal and excluded from account and participant responses.
 
+### Socket tickets
+
+The short-lived socket ticket collection stores an account ID, frontend origin, expiry and a unique ticket hash. A TTL index removes expired records. Redemption also checks expiry explicitly and deletes a matching record atomically.
+
 ### ConversationMember (`server/src/models/conversationMembers.model.ts`)
 
 | Field | Type / behavior | Notes |

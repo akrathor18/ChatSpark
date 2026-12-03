@@ -1,3 +1,5 @@
+import { requireApiProxy } from "./middlewares/apiProxy.middleware.js";
+import { socketOriginAllowed } from "./services/socketTicket.service.js";
 import express from "express";
 import http from "http";
 import { Server } from "socket.io";
@@ -30,10 +32,10 @@ app.use(
 );
 
 export const io = new Server(server, {
+  allowRequest: (req, done) => done(null, socketOriginAllowed(req.headers.origin)),
   cors: {
     origin: process.env.CLIENT_URL || "https://chatspark-dev.vercel.app",
     methods: ["GET", "POST"],
-    credentials: true,
   },
 });
 
@@ -45,7 +47,10 @@ app.get("/api/health", (req, res) => {
 });
 
 // Global safety net: 200 req / 15 min per IP across all API routes
-app.use("/api", generalApiLimiter);
+app.use("/api", (req, res, next) => {
+  if (req.method === "POST" && req.path === "/auth/oauth") return next();
+  return requireApiProxy(req, res, () => generalApiLimiter(req, res, next));
+});
 
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);

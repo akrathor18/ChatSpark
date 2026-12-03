@@ -6,7 +6,7 @@ import { Github } from "lucide-react"
 
 async function handleOAuth(provider: "google" | "github") {
   // Sign in with NextAuth — this will redirect to provider and back
-  await signIn(provider, { callbackUrl: "/api/auth/sync-token?next=/chat" });
+  await signIn(provider, { callbackUrl: "/api/auth/complete" });
 }
 
 export default function OAuthButtons() {

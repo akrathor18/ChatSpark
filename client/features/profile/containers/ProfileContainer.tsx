@@ -281,8 +281,8 @@ export function ProfileContainer() {
   }
 
   const onSignOut = async () => {
-    await logout()
-    router.push("/")
+    if (await logout()) router.push("/")
+    else alert("Sign-out could not be confirmed. Please try again.")
   }
 
   const onDeleteAccount = async () => {

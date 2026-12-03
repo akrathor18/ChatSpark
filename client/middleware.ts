@@ -1,36 +1,16 @@
-import { NextResponse } from "next/server";
-import type { NextRequest } from "next/server";
+﻿import { NextResponse, type NextRequest } from "next/server";
 
 export function middleware(request: NextRequest) {
-    const token = request.cookies.get("token")?.value;
-    const nextAuthSession = request.cookies.get("next-auth.session-token")?.value;
-    const secureNextAuthSession = request.cookies.get("__Secure-next-auth.session-token")?.value;
-
-    const protectedRoutes = ["/chat", "/profile"];
-
-    const isProtected = protectedRoutes.some((route) =>
-        request.nextUrl.pathname.startsWith(route)
-    );
-
-    const isAuth = !!(token || nextAuthSession || secureNextAuthSession);
-
-    if (isProtected && !isAuth) {
-        return NextResponse.redirect(new URL("/sign-in", request.url));
+    const name = process.env.NODE_ENV === "production" ? "__Host-chatspark-session" : "chatspark-session-dev";
+    if (!request.cookies.has(name)) {
+        const url = request.nextUrl.clone();
+        url.pathname = "/sign-in";
+        url.search = "";
+        const response = NextResponse.redirect(url);
+        response.headers.set("Cache-Control", "private, no-store");
+        return response;
     }
-
-    const authRoutes = ["/sign-in", "/sign-up"];
-    const isAuthRoute = authRoutes.some((route) =>
-        request.nextUrl.pathname.startsWith(route)
-    );
-    
-    if (isAuthRoute && (token)) {
-        return NextResponse.redirect(new URL("/chat", request.url));
-    }
-
     return NextResponse.next();
-    
 }
 
-export const config = {
-    matcher: ["/chat/:path*", "/profile/:path*", "/sign-in","/sign-up",],
-};
+export const config = { matcher: ["/chat/:path*", "/profile/:path*", "/onboarding/:path*"] };

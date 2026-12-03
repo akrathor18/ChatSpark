@@ -1,7 +1,7 @@
-﻿import jwt from "jsonwebtoken";
+import jwt from "jsonwebtoken";
 import { AppError } from "./AppError.js";
 
-export function verifyAccountToken(token: unknown): string {
+export function verifyAccountToken(token: unknown) {
     if (typeof token !== "string" || !token) throw new AppError("Unauthorized", 401);
 
     let decoded;
@@ -21,5 +21,8 @@ export function verifyAccountToken(token: unknown): string {
         !/^[a-f0-9]{24}$/i.test(decoded.id)) {
         throw new AppError("Invalid token.", 403);
     }
-    return decoded.id.toLowerCase();
+    if (typeof decoded.exp !== "number" || !Number.isFinite(decoded.exp)) {
+        throw new AppError("Invalid token.", 403);
+    }
+    return { id: decoded.id.toLowerCase(), expiresAt: decoded.exp * 1000 };
 }

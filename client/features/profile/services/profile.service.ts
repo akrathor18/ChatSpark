@@ -20,7 +20,7 @@ export const uploadProfilePic = async (file: File) => {
     const formData = new FormData();
     formData.append("profile", file);
     return api.post("/users/upload-profile", formData, {
-        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 45_000,
     });
 }
 

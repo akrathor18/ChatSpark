@@ -52,9 +52,9 @@ The README's technology table says Next.js 16, but the supplied `client/package.
 
 ## Core behaviors evidenced in source
 
-- Credentials registration/login and OAuth login endpoints create JWTs and set a `token` cookie.
-- Backend HTTP authentication reads the token from the cookie.
-- Socket.IO authenticates the handshake using the same cookie.
+- Credentials and OAuth authentication mint JWTs on Render. The Next.js gateway or OAuth callback places the JWT in the HttpOnly application cookie.
+- Backend HTTP authentication verifies the JWT delivered by the authenticated Next.js gateway.
+- Socket.IO authenticates each new connection with a short-lived, single-use ticket.
 - Messages are stored with encrypted content fields and decrypted by backend code before being returned/emitted.
 - Chat UI uses optimistic message insertion with a temporary client-side ID and later reconciliation using `tempId`.
 - Socket presence tracks multiple sockets per user in an in-memory map.

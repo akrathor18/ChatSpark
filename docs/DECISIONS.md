@@ -60,13 +60,17 @@ A network failure can have several causes. The `transient` field describes wheth
 
 ### Cookie-based JWT
 
-**Observed:** The backend sets an HTTP-only cookie named `token`; HTTP middleware and Socket.IO handshake middleware both verify it. Avoid introducing client-readable token storage without an explicit security review.
+**Observed:** Next.js sets the HttpOnly application cookie and forwards the backend token through the trusted REST gateway. Sockets authenticate with single-use tickets.
 
 ### OAuth identity and deleted accounts
 
 The trusted NextAuth callback authenticates to the backend before exchanging a verified provider identity. OAuth accounts use the unique provider and account ID binding. Email matches on unbound accounts require an approved recovery or enrollment flow.
 
 REST and socket authentication require an existing account. Committed account deletion disconnects sockets in the server-managed account room. A request already authenticated can race with deletion. The current socket adapter is local to the server process.
+
+### Secure credential handoff
+
+Next.js sets the host-only application cookie and sends the JWT to Render server-to-server. Browser REST requests use the same-origin gateway and exact-origin CSRF checks on writes. Render sockets use single-use tickets, with no browser dependency on cross-site cookies.
 
 ### Presence and read-receipt privacy reciprocity
 

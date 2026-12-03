@@ -1,4 +1,5 @@
-﻿import "server-only";
+import "server-only";
+import { isIP } from "node:net";
 import type { Account, User } from "next-auth";
 
 function record(value: unknown): Record<string, unknown> {
@@ -25,10 +26,10 @@ async function verifiedGitHubEmail(accessToken: string) {
     return (verified.find(entry => entry.primary === true) ?? verified[0])?.email;
 }
 
-export async function exchangeOAuthIdentity(account: Account, profile: unknown, user: User) {
+export async function exchangeOAuthIdentity(account: Account, profile: unknown, user: User, clientIp: string) {
     const base = process.env.AUTH_BACKEND_URL;
     const secret = process.env.OAUTH_EXCHANGE_SECRET;
-    if (!base || !secret || !/^[!-~]{32,}$/.test(secret)) throw new Error("OAuth exchange is unavailable");
+    if (!isIP(clientIp) || !base || !secret || !/^[!-~]{32,}$/.test(secret)) throw new Error("OAuth exchange is unavailable");
 
     const destination = new URL(`${base.replace(/\/+$/, "")}/auth/oauth`);
     const localHttp = process.env.NODE_ENV !== "production" && destination.protocol === "http:" &&
@@ -55,6 +56,7 @@ export async function exchangeOAuthIdentity(account: Account, profile: unknown, 
         headers: {
             "Content-Type": "application/json",
             "X-OAuth-Exchange-Secret": secret,
+            "X-ChatSpark-Client-IP": clientIp,
         },
         body: JSON.stringify({
             provider, providerAccountId, email, emailVerified: true,

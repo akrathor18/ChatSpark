@@ -131,7 +131,7 @@ test("unwraps successful responses and keeps the credential and timeout defaults
     assert.deepEqual(await api.get("/fixture"), { value: 42 });
 });
 
-test("401 cleans up the browser cookie and redirects while 403 leaves both alone", async () => {
+test("401 redirects without client-side cookie deletion while 403 stays in place", async () => {
     const writes = [];
     globalThis.window = { location: { href: "/chat" } };
     globalThis.document = { set cookie(value) { writes.push(value); } };
@@ -143,7 +143,7 @@ test("401 cleans up the browser cookie and redirects while 403 leaves both alone
     respondWithFailure(401, { message: "Session expired" });
     await assert.rejects(api.get("/fixture"), { kind: "authentication", message: "Session expired" });
     assert.equal(window.location.href, "/sign-in");
-    assert.match(writes[0], /^token=;/i);
+    assert.deepEqual(writes, []);
 });
 
 test("server-side 401 rejects without requiring a browser global", async () => {

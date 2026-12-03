@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { RateLimitRequestHandler } from "express-rate-limit";
 import type { Request, Response } from "express";
 
@@ -33,7 +33,7 @@ function createLimiter(
     legacyHeaders: false,     // Disable X-RateLimit-* legacy headers
     handler: rateLimitHandler(message),
     // Use req.ip which respects trust proxy set in index.ts
-    keyGenerator: (req: Request) => req.ip ?? "unknown",
+    keyGenerator: (req: Request) => req.ip ? ipKeyGenerator(req.ip) : "unknown",
   });
 }
 

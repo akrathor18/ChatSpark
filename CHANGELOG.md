@@ -15,6 +15,8 @@ in this file.
 ### Fixed
 
 ### Security
+- Keep backend JWTs out of browser auth responses and redirect URLs using a same-origin gateway and server-set session cookies.
+- Authenticate direct Render sockets with short-lived, single-use tickets.
 - Authenticate the OAuth exchange server-to-server and bind sign-ins to verified provider account IDs.
 - Allowlist returned user data and remove private message and authentication payloads from application logs.
 - Reject deleted accounts during REST and socket authentication and disconnect their sockets after committed deletion.

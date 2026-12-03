@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { test } from "node:test";
 import jwt from "jsonwebtoken";
 import mongoose, { Types } from "mongoose";
@@ -13,6 +13,7 @@ const oauthIdentity = {
 
 const { User } = await import("../dist/models/user.model.js");
 const { ConversationMember } = await import("../dist/models/conversationMembers.model.js");
+const { SocketTicket } = await import("../dist/models/socketTicket.model.js");
 const { Message } = await import("../dist/models/message.model.js");
 const { register, login, oauthLogin } = await import("../dist/controllers/auth.controller.js");
 const { oauthLoginService } = await import("../dist/services/auth.service.js");
@@ -26,7 +27,7 @@ const { toAccountDto, toConversationParticipant, toPublicProfile, toUserSummary 
 
 function response() {
     return {
-        statusCode: 200, cookies: [],
+        statusCode: 200, cookies: [], setHeader() {},
         status(code) { this.statusCode = code; return this; },
         json(body) { this.body = JSON.parse(JSON.stringify(body)); return this; },
         cookie(...args) { this.cookies.push(args); return this; },
@@ -63,7 +64,7 @@ test("credentials registration and login use password verification and safe resp
     await register({ body: { email: "Person@Example.test", name: "Person", password: "fixture password" } }, registered);
     assert.equal(registered.statusCode, 201);
     assert.ok(registered.body.token);
-    assert.equal(registered.cookies[0][2].httpOnly, true);
+    assert.equal(registered.cookies.length, 0);
     assert.notEqual(rows[0].password, "fixture password");
     assert.ok(rows[0].password);
     rows[0].resetPasswordToken = "fixture-hash";
@@ -104,7 +105,7 @@ test("OAuth route authenticates the trusted caller before identity processing", 
     }
     process.env.OAUTH_EXCHANGE_SECRET = secret;
     let accepted = false;
-    guard({ get: () => secret }, response(), () => { accepted = true; });
+    guard({ get: name => name.endsWith("-IP") ? "192.0.2.1" : secret }, response(), () => { accepted = true; });
     assert.ok(accepted);
 });
 
@@ -193,7 +194,7 @@ test("account, public and participant DTOs explicitly filter nested and top-leve
     }
 });
 
-const tokenFor = id => jwt.sign({ id }, process.env.JWT_SECRET);
+const tokenFor = id => jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: "7d" });
 
 test("REST verifies JWT claims before querying and distinguishes deleted users from database failure", async t => {
     const id = new Types.ObjectId();
@@ -230,8 +231,15 @@ test("socket authentication checks existence before and after joining the deleti
     const id = new Types.ObjectId();
     const lookup = t.mock.method(User.collection, "findOne", async () => ({ _id: id }));
     const rooms = new Set();
+    const previousOrigin = process.env.CLIENT_URL;
+    process.env.CLIENT_URL = "https://fixture.example.test";
+    t.after(() => {
+        if (previousOrigin === undefined) delete process.env.CLIENT_URL;
+        else process.env.CLIENT_URL = previousOrigin;
+    });
+    t.mock.method(SocketTicket, "findOneAndDelete", async () => ({ userId: id }));
     const socket = {
-        handshake: { headers: { cookie: `other=value; token=${tokenFor(String(id))}` } },
+        handshake: { headers: { origin: process.env.CLIENT_URL }, auth: { ticket: "a".repeat(43) } },
         data: {}, join: room => rooms.add(room), leave: room => rooms.delete(room),
     };
     let outcome;

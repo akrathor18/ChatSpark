@@ -26,7 +26,7 @@ The frontend is a Next.js App Router application under `client/app/`.
 
 Shared concerns include:
 
-- `client/api/axios.ts`: Axios instance with `withCredentials`, API base URL from `NEXT_PUBLIC_API_URL`, 10-second timeout, response unwrapping, and a 401 redirect behavior.
+- `client/api/axios.ts` calls the same-origin Next.js gateway. Next verifies protected page identity against Render and holds the backend JWT in a server-set HttpOnly cookie. See [credential handoff deployment](CREDENTIAL_HANDOFF_DEPLOYMENT.md).
 - `client/lib/socket.ts`: singleton Socket.IO client configured with credentials.
 - `client/store/`: global auth and user stores.
 
@@ -83,11 +83,11 @@ The database module connects to MongoDB using `MONGO_URI` and sets the database 
 ## Authentication architecture (observed)
 
 - Credentials registration/login and OAuth login are handled by backend auth routes and services.
-- The backend sets an HTTP-only cookie named `token` with environment-dependent `secure` and `sameSite` options.
+- The Next.js server sets a host-only HttpOnly application cookie with SameSite=Lax and Secure in production.
 - HTTP auth middleware verifies the `token` JWT and checks that the account still exists.
 - The NextAuth server callback verifies provider identity and calls the authenticated OAuth exchange. Existing OAuth users resolve through the stable provider binding. See [authentication security deployment](AUTH_SECURITY_DEPLOYMENT.md) for configuration and legacy account handling.
-- Socket.IO middleware parses the handshake cookie, reads `token`, verifies it with the JWT utility, and stores the verified user ID on `socket.data.userId`.
-- The frontend also contains NextAuth routes for OAuth and a token-sync route. Inspect these routes before changing OAuth or cookie behavior.
+- Socket.IO middleware consumes a connection ticket, verifies account existence, and stores the verified user ID on `socket.data.userId`.
+- The request-local NextAuth callback establishes the application cookie and redirects to a fixed same-origin completion route.
 
 ## Conversation authorization
 
@@ -115,7 +115,7 @@ Important: the supplied source contains more than one crypto implementation path
 ## Known caveats to inspect before relying on documentation
 
 - `server/src/socket/events.ts` is present but empty in the supplied snapshot; event strings are currently defined inline in handlers and client hook.
-- `client/lib/socket.ts` contains a hard-coded Socket.IO server URL. Confirm environment/deployment expectations before changing it.
+- `client/lib/socket.ts` uses `NEXT_PUBLIC_SOCKET_URL`, with a localhost development fallback.
 - README structure/stack descriptions are not perfectly aligned with package manifests and actual source. Prefer code and manifests.
 - Run the frontend API error regression suite from `client/` with `node test/api-error.test.mjs` on Node.js 22.15 or later. It uses the existing TypeScript compiler and the built-in Node test runner.
 - Neither package manifest declares a test script. Run the conversation authorization regression tests from `server/` with `npm run build` followed by `node test/conversationAuthorization.test.mjs`. The tests use Node's built-in test runner and replace MongoDB collection I/O and socket transport with fixtures.

@@ -1,7 +1,9 @@
-"use client"
+import ProfileScreen from "./screen";
+import { guardApplicationRoute } from "@/lib/server/application-guard";
 
-import { ProfileContainer } from "@/features/profile/containers/ProfileContainer"
+export const dynamic = "force-dynamic";
 
-export default function ProfilePage() {
-  return <ProfileContainer />
+export default async function Page() {
+    if (!await guardApplicationRoute(false)) return <p role="alert">Authentication is temporarily unavailable. Please try again.</p>;
+    return <ProfileScreen />;
 }
