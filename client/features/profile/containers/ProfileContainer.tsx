@@ -1,9 +1,10 @@
 "use client"
 
+import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
+
 import { getApiErrorMessage, isApiError } from "@/api/api-error"
 
 import { useState, useRef, useEffect, useCallback } from "react"
-import { useRouter } from "next/navigation"
 import { useForm } from "react-hook-form"
 import { User as UserIcon, Bell, Shield, Lock, Palette } from "lucide-react"
 
@@ -29,7 +30,6 @@ const navItems: NavItem[] = [
 ]
 
 export function ProfileContainer() {
-  const router = useRouter()
   const { logout } = useAuthStore()
   const [activeSection, setActiveSection] = useState("profile")
   const [isSaving, setIsSaving] = useState(false)
@@ -144,14 +144,18 @@ export function ProfileContainer() {
     reader.onload = (e) => setAvatarPreview(e.target?.result as string)
     reader.readAsDataURL(file)
 
+    const scope = captureSession()
     const success = await uploadProfilePic(file)
+    if (!isCurrentSession(scope)) return
     if (!success) {
       setAvatarError("Failed to upload. Please try again.")
     }
   }, [uploadProfilePic])
 
   const removeAvatar = async () => {
+    const scope = captureSession()
     const success = await removeProfilePic()
+    if (!isCurrentSession(scope)) return
     if (success) {
       setAvatarPreview(null)
       setAvatarError(null)
@@ -225,6 +229,8 @@ export function ProfileContainer() {
   }
 
   const onSubmit = async (data: ProfileFormData) => {
+    const scope = captureSession()
+    if (!isCurrentSession(scope)) return
     setIsSaving(true)
     setErrorMsg(null)
     let apiFailureMessage = "Failed to update profile"
@@ -235,6 +241,7 @@ export function ProfileContainer() {
         bio: data.bio || "",
       })
 
+      if (!isCurrentSession(scope)) return
       // 2. Update Username if changed
       const cleanNewUsername = data.username.trim().toLowerCase()
       const cleanOldUsername = user?.username?.trim()?.toLowerCase()
@@ -244,30 +251,26 @@ export function ProfileContainer() {
         await updateUsername(data.username)
       }
 
+      if (!isCurrentSession(scope)) return
       setSaved(true)
-      setTimeout(() => setSaved(false), 2000)
+      sessionTimeout(scope, () => setSaved(false), 2000)
     } catch (error) {
+      if (!isCurrentSession(scope)) return
       console.error("Save failed:", error)
       setErrorMsg(isApiError(error) ? apiFailureMessage : getApiErrorMessage(error, "An unexpected error occurred"))
     } finally {
-      setIsSaving(false)
+      if (isCurrentSession(scope)) setIsSaving(false)
     }
   }
 
   const onSignOut = async () => {
-    if (await logout()) router.push("/")
-    else alert("Sign-out could not be confirmed. Please try again.")
+    if (await logout()) window.location.replace("/")
   }
 
   const onDeleteAccount = async () => {
     if (window.confirm("Are you sure you want to delete your account? This action cannot be undone.")) {
       const success = await deleteAccount()
-      if (success) {
-        await logout()
-        router.push("/")
-      } else {
-        alert("Failed to delete account. Please try again.")
-      }
+      if (success) window.location.replace("/")
     }
   }
 

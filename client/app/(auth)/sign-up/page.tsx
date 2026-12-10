@@ -1,7 +1,6 @@
 "use client"
 
 import { useState } from "react"
-import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -11,7 +10,6 @@ import OAuthButtons from "@/components/auth/oauth-buttons"
 import { cn } from "@/lib/utils"
 import { useAuthStore } from "@/store/useAuthStore"
 export default function SignUpPage() {
-  const router = useRouter()
   const { register, error, isLoading } = useAuthStore()
   const [showPassword, setShowPassword] = useState(false)
   const [formData, setFormData] = useState({
@@ -59,7 +57,7 @@ export default function SignUpPage() {
 
     const success = await register(formData.name, formData.email, formData.password)
     if (success) {
-      router.push("/onboarding")
+      window.location.replace("/onboarding")
     }
   }
 

@@ -36,7 +36,7 @@ test("socket tickets are random, hash-only, capped by session expiry, origin bou
     t.mock.method(SocketTicket, "create", async row => rows.set(row.hash, row));
     const consume = t.mock.method(SocketTicket, "findOneAndDelete", async filter => {
         const row = rows.get(filter.hash);
-        if (!row || row.origin !== filter.origin || row.expiresAt <= filter.expiresAt.$gt) return null;
+        if (!row || row.origin !== filter.origin || row.expiresAt <= filter.expiresAt.$gt || !(row.sessionExpiresAt > filter.sessionExpiresAt.$gt)) return null;
         rows.delete(filter.hash);
         return row;
     });
@@ -76,13 +76,14 @@ test("Socket.IO polling, WebSocket and upgrade use one ticket per connection", a
     t.after(() => { delete process.env.CLIENT_URL; });
 
     let redemptions = 0;
+    let deadline = Date.now() + 180_000;
     const outstanding = new Set();
     const userId = new Types.ObjectId();
     t.mock.method(SocketTicket, "findOneAndDelete", async ({ hash }) => {
         redemptions++;
         if (outstanding.has(hash)) return null;
         outstanding.add(hash);
-        return { userId };
+        return { userId, sessionExpiresAt: new Date(deadline) };
     });
     t.mock.method(User, "exists", async () => ({ _id: userId }));
 
@@ -127,4 +128,19 @@ test("Socket.IO polling, WebSocket and upgrade use one ticket per connection", a
     }
     assert.equal(requests, 4);
     assert.equal(redemptions, 4);
+
+    const expiring = connect(url, {
+        autoConnect: false, forceNew: true, reconnection: false, transports: ["websocket"],
+        extraHeaders: { Origin: origin },
+        auth: callback => callback({ ticket: "e".repeat(43) }),
+    });
+    try {
+        deadline = Date.now() + 1500;
+        const expired = once(expiring, "session_expired", { signal: AbortSignal.timeout(5500) });
+        const disconnected = once(expiring, "disconnect", { signal: AbortSignal.timeout(5500) });
+        expiring.connect();
+        await expired;
+        const [reason] = await disconnected;
+        assert.equal(reason, "io server disconnect");
+    } finally { expiring.disconnect(); }
 });

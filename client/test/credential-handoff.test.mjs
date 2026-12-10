@@ -212,7 +212,7 @@ test("protected verification distinguishes onboarding, invalid sessions and outa
     backendResponse = Response.json({ id: accountId, isOnboarded: false });
     await assert.rejects(guardApplicationRoute(false), /\/onboarding/);
     backendResponse = Response.json({ id: accountId, isOnboarded: true });
-    assert.equal(await guardApplicationRoute(false), true);
+    assert.equal(await guardApplicationRoute(false), accountId);
     backendResponse = new Response(null, { status: 401 });
     assert.deepEqual(await verifyApplicationIdentity(), { kind: "unauthenticated" });
     backendResponse = new Response(null, { status: 503 });
@@ -220,13 +220,15 @@ test("protected verification distinguishes onboarding, invalid sessions and outa
 });
 
 test("each socket authentication callback fetches a fresh ticket", async t => {
+    const { acceptVerifiedAccount } = await import("../lib/session.ts");
+    acceptVerifiedAccount(accountId);
     let count = 0;
     t.mock.method(api, "post", async url => {
         assert.equal(url, "/auth/socket-ticket");
         return { ticket: "fixture-" + ++count };
     });
-    assert.deepEqual(await new Promise(socketAuthentication), { ticket: "fixture-1" });
-    assert.deepEqual(await new Promise(socketAuthentication), { ticket: "fixture-2" });
+    assert.deepEqual(await new Promise(resolve => socketAuthentication(resolve)), { ticket: "fixture-1" });
+    assert.deepEqual(await new Promise(resolve => socketAuthentication(resolve)), { ticket: "fixture-2" });
 });
 
 test("multipart bodies stream to Render with the original boundary and 5 MiB file intact", async t => {
@@ -265,4 +267,18 @@ test("the gateway uses the Vercel ingress address and fails closed when it is mi
     const noIp = await handleGateway(request("auth/login", "POST"), ["auth", "login"]);
     assert.equal(noIp.status, 503);
     assert.deepEqual(observed, ["192.0.2.1", "2001:db8::10"]);
+});
+
+test("a ticket response after logout cannot invoke Socket.IO authentication", async t => {
+    const { sessionStore, acceptVerifiedAccount, terminateSession } = await import("../lib/session.ts");
+    sessionStore.setState(sessionStore.getInitialState(), true);
+    acceptVerifiedAccount(accountId);
+    let complete;
+    t.mock.method(api, "post", () => new Promise(resolve => { complete = resolve; }));
+    let delivered = false;
+    socketAuthentication(() => { delivered = true; });
+    terminateSession();
+    complete({ ticket: "discarded-fixture" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(delivered, false);
 });

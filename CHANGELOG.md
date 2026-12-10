@@ -16,6 +16,7 @@ in this file.
 - Debounce username availability checks and cancel superseded requests in profile and onboarding.
 
 ### Security
+- Isolate private browser state by verified account and session generation, and enforce the issuing session lifetime on sockets.
 - Keep backend JWTs out of browser auth responses and redirect URLs using a same-origin gateway and server-set session cookies.
 - Authenticate direct Render sockets with short-lived, single-use tickets.
 - Authenticate the OAuth exchange server-to-server and bind sign-ins to verified provider account IDs.

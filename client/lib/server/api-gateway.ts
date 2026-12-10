@@ -8,7 +8,7 @@ import {
 const routes: [RegExp, string[]][] = [
     [/^auth\/(login|register|logout|forgot-password|socket-ticket)$/, ["POST"]],
     [/^auth\/reset-password\/[\w-]+$/, ["POST"]],
-    [/^users\/(search|profile|check-username|me|blocked)$/, ["GET"]],
+    [/^users\/(search|profile|check-username|blocked)$/, ["GET"]],
     [/^users\/u\/[\w-]{1,64}$/, ["GET"]],
     [/^users\/username$/, ["PUT"]],
     [/^users\/(upload-profile|change-password|block|unblock)$/, ["POST"]],
@@ -22,8 +22,8 @@ const routes: [RegExp, string[]][] = [
     [/^messages\/[\w-]+\/(unsend|delete-for-me|edit)$/i, ["PATCH"]],
 ];
 
-function failure(status: number, message: string) {
-    return NextResponse.json({ message }, { status, headers: noStoreHeaders });
+function failure(status: number, message: string, code?: string) {
+    return NextResponse.json({ message, ...(code && { code }) }, { status, headers: noStoreHeaders });
 }
 
 export async function handleGateway(request: NextRequest, segments: string[]) {
@@ -42,7 +42,7 @@ export async function handleGateway(request: NextRequest, segments: string[]) {
         const origin = request.headers.get("origin");
         try {
             if (origin !== frontendOrigin() || request.headers.get("X-ChatSpark-Request") !== "1") {
-                return failure(403, "Request origin is not allowed");
+                return failure(403, "Request origin is not allowed", "CSRF_REJECTED");
             }
         } catch { return failure(503, "API gateway unavailable"); }
     }
@@ -52,6 +52,14 @@ export async function handleGateway(request: NextRequest, segments: string[]) {
         const target = new URL(path, trustedBackend());
         target.search = request.nextUrl.search;
         const headers = proxyHeaders(request.headers, request.cookies.get(applicationCookieName())?.value);
+        const expectedAccount = request.headers.get("X-ChatSpark-Expected-Account");
+        if (expectedAccount !== null) {
+            if (!/^[a-f0-9]{24}$/i.test(expectedAccount)) {
+                return NextResponse.json({ message: "Invalid expected account", code: "EXPECTED_ACCOUNT_REQUIRED" },
+                    { status: 400, headers: noStoreHeaders });
+            }
+            headers.set("X-ChatSpark-Expected-Account", expectedAccount);
+        }
         const contentType = request.headers.get("content-type");
         if (!safe && contentType) headers.set("Content-Type", contentType);
         const options: RequestInit & { duplex?: "half" } = {

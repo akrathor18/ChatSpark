@@ -2,14 +2,22 @@
 import { Button } from "@/components/ui/button"
 import { signIn } from "next-auth/react";
 import { useEffect, useState } from "react";
+import { useStore } from "zustand";
+import { beginCredentialTransition, sessionStore } from "@/lib/session";
 import { Github } from "lucide-react"
 
 async function handleOAuth(provider: "google" | "github") {
-  // Sign in with NextAuth — this will redirect to provider and back
-  await signIn(provider, { callbackUrl: "/api/auth/complete" });
+  const transition = beginCredentialTransition();
+  if (!transition) return;
+  try {
+    await signIn(provider, { callbackUrl: "/api/auth/complete" });
+  } catch {
+    transition.finish("Social sign-in could not be confirmed.", true);
+  }
 }
 
 export default function OAuthButtons() {
+  const { transition, ambiguous, notice } = useStore(sessionStore);
   const [oauthFailed, setOAuthFailed] = useState(false);
 
   useEffect(() => {
@@ -18,12 +26,16 @@ export default function OAuthButtons() {
 
   return (
   <div className="mb-6 flex flex-col gap-3">
+          {ambiguous && (
+            <p role="alert">{notice} <button type="button" onClick={() => window.location.assign("/chat")}>Verify session</button></p>
+          )}
           {oauthFailed && (
             <p role="alert" className="text-sm text-destructive">
               Social sign-in could not be completed. Try your original sign-in method or contact support.
             </p>
           )}
           <Button
+            disabled={transition || ambiguous}
             onClick={() => handleOAuth("google")}
             variant="outline"
             className="h-11 w-full gap-2 rounded-xl border-border bg-secondary/50 text-foreground transition-all duration-200 hover:bg-secondary hover:border-muted-foreground/30"
@@ -49,6 +61,7 @@ export default function OAuthButtons() {
             Continue with Google
           </Button>
           <Button
+            disabled={transition || ambiguous}
             onClick={() => handleOAuth("github")}
             variant="outline"
             className="h-11 w-full gap-2 rounded-xl border-border bg-secondary/50 text-foreground transition-all duration-200 hover:bg-secondary hover:border-muted-foreground/30"

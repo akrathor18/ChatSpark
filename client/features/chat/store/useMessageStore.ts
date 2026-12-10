@@ -1,3 +1,4 @@
+import { captureSession, isCurrentSession, registerPrivateReset } from "@/lib/session";
 import { getApiErrorMessage } from "@/api/api-error";
 import { create } from "zustand";
 import * as messageService from "@/features/chat/services/message.service";
@@ -26,6 +27,8 @@ export const useMessageStore = create<MessageState>((set, get) => ({
     error: null,
     
     fetchMessages: async (conversationIdInput) => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         const conversationId = conversationIdInput?.toString();
         if (!conversationId) return;
 
@@ -34,6 +37,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
 
             
             const res: any = await messageService.fetchMessages(conversationId, { limit: MESSAGES_LIMIT });
+            if (!isCurrentSession(scope)) return;
             
             console.log(`Store: Fetched ${res?.length || 0} initial messages for ${conversationId}`);
             
@@ -54,12 +58,15 @@ export const useMessageStore = create<MessageState>((set, get) => ({
             }));
 
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("Store: fetchMessages error", error);
             set({ isLoading: false, error: getApiErrorMessage(error) });
         }
     },
 
     fetchOlderMessages: async (conversationIdInput) => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         const conversationId = conversationIdInput?.toString();
         if (!conversationId) return;
 
@@ -88,6 +95,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
                 limit: MESSAGES_LIMIT, 
                 before 
             });
+            if (!isCurrentSession(scope)) return;
             
             const olderMessages = Array.isArray(res) 
                 ? res 
@@ -108,6 +116,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
             }));
 
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("Store: fetchOlderMessages error", error);
             set({ isLoadingOlder: false });
         }
@@ -224,3 +233,4 @@ export const useMessageStore = create<MessageState>((set, get) => ({
             };
         }),
 }));
+registerPrivateReset(() => useMessageStore.setState(useMessageStore.getInitialState(), true));

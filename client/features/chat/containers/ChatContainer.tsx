@@ -1,4 +1,5 @@
 "use client"
+import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
 import { useState, useRef, useEffect, useCallback } from "react"
 import { ChatWindow as ChatWindowLayout } from "../components/chat-window"
@@ -88,7 +89,7 @@ export function ChatContainer({
     const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
         // We use a small timeout instead of requestAnimationFrame because Virtuoso
         // needs a moment to render the new item and update its internal scrollHeight.
-        setTimeout(() => {
+        sessionTimeout(captureSession(), () => {
             // Number.MAX_SAFE_INTEGER ensures we hit the absolute bottom of the scroll container
             virtuosoRef.current?.scrollTo({ top: 9999999, behavior })
         }, 100)
@@ -171,7 +172,7 @@ export function ChatContainer({
     const handleReply = useCallback((message: Message) => {
         setReplyingTo(message)
         // Focus input when replying
-        setTimeout(() => {
+        sessionTimeout(captureSession(), () => {
             inputRef.current?.focus()
         }, 100)
     }, [setReplyingTo])
@@ -181,9 +182,12 @@ export function ChatContainer({
     }, [setReplyingTo])
 
     const handleCopyMessage = useCallback(async (content: string) => {
+        const scope = captureSession()
         try {
+            if (!isCurrentSession(scope)) return
             await navigator.clipboard.writeText(content)
         } catch (err) {
+            if (!isCurrentSession(scope)) return
             // Fallback for older browsers
             const textarea = document.createElement("textarea")
             textarea.value = content
@@ -205,6 +209,7 @@ export function ChatContainer({
             
             // Also emit via socket for real-time broadcast
             const socket = getSocket()
+            if (!socket) return
             const userId = user?.id
             socket.emit("unsend_message", {
                 conversationId: selectedConversationId,
@@ -217,6 +222,8 @@ export function ChatContainer({
     }, [selectedConversationId, markAsUnsent])
 
     const handleDeleteMessage = useCallback(async (messageId: string) => {
+        const scope = captureSession()
+        if (!isCurrentSession(scope)) return
         if (!selectedConversationId) return
 
         try {
@@ -226,7 +233,7 @@ export function ChatContainer({
             // Persist to backend
             await messageService.deleteMessageForMe(messageId)
         } catch (err) {
-            console.error("Failed to delete message:", err)
+            if (isCurrentSession(scope)) console.error("Failed to delete message:", err)
         }
     }, [selectedConversationId, removeMessage])
 
@@ -239,7 +246,10 @@ export function ChatContainer({
         )
         if (existingMsg && existingMsg.content === newContent) return
 
+        const scope = captureSession()
+        if (!isCurrentSession(scope)) return
         const res: any = await messageService.editMessage(messageId, newContent)
+        if (!isCurrentSession(scope)) return
         const updated = res?.data?.message ?? res?.message
         if (!updated) return
 

@@ -40,8 +40,8 @@ export const changePassword = async (data: any) => {
     return api.post("/users/change-password", data);
 }
 
-export const deleteAccount = async () => {
-    return api.delete("/users/profile");
+export const deleteAccount = async (credentialAccount: string) => {
+    return api.delete("/users/profile", { credentialAccount });
 }
 
 export const blockUser = async (targetId: string) => {

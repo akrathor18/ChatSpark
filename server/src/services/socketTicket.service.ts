@@ -15,7 +15,7 @@ export async function issueSocketTicket(userId: string, sessionExpiresAt: number
     if (!Number.isFinite(expiry) || expiry <= now) throw new AppError("Unauthorized", 401);
     await SocketTicket.init();
     const ticket = randomBytes(32).toString("base64url");
-    await SocketTicket.create({ hash: digest(ticket), userId, origin, expiresAt: new Date(expiry) });
+    await SocketTicket.create({ hash: digest(ticket), userId, origin, expiresAt: new Date(expiry), sessionExpiresAt: new Date(sessionExpiresAt) });
     return ticket;
 }
 
@@ -23,9 +23,10 @@ export async function redeemSocketTicket(ticket: unknown, origin: unknown) {
     if (typeof ticket !== "string" || !/^[\w-]{43}$/.test(ticket) || !socketOriginAllowed(origin)) {
         throw new AppError("Unauthorized", 401);
     }
+    const now = new Date();
     const record = await SocketTicket.findOneAndDelete({
-        hash: digest(ticket), origin, expiresAt: { $gt: new Date() },
+        hash: digest(ticket), origin, expiresAt: { $gt: now }, sessionExpiresAt: { $gt: now },
     });
-    if (!record) throw new AppError("Unauthorized", 401);
-    return record.userId.toString();
+    if (!record || !record.sessionExpiresAt || record.sessionExpiresAt.getTime() <= Date.now()) throw new AppError("Unauthorized", 401);
+    return { userId: record.userId.toString(), sessionExpiresAt: record.sessionExpiresAt.getTime() };
 }

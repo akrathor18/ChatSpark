@@ -1,7 +1,6 @@
 "use client"
 
 import { useState } from "react"
-import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -10,7 +9,6 @@ import { Eye, EyeOff, Mail, Lock, Loader2 } from "lucide-react"
 import OAuthButtons from "@/components/auth/oauth-buttons"
 import { useAuthStore } from "@/store/useAuthStore"
 export default function SignInPage() {
-  const router = useRouter()
   const { login, error, isLoading } = useAuthStore()
 
   const [showPassword, setShowPassword] = useState(false)
@@ -41,7 +39,7 @@ export default function SignInPage() {
     }
     const success = await login(formData.email, formData.password)
     if (success) {
-      router.push("/chat")
+      window.location.replace("/chat")
     }
   }
 

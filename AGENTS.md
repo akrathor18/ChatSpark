@@ -109,3 +109,30 @@ The package manifests do not define a test script in this snapshot. Do not inven
   without explicit approval.
 - Do not create release versions automatically.
 - Only document changes that were actually implemented.
+
+## Project Memory Management
+
+At the beginning of every development session:
+
+1. Read AGENTS.md.
+2. Read MEMORY.md to understand the current project state.
+3. Read relevant documentation before making architectural or implementation decisions.
+4. Verify memory information against the current source code when necessary.
+
+After completing any significant implementation, bug fix, security improvement, or architectural change:
+
+1. Update MEMORY.md with the latest verified project state.
+2. Update implementation progress and testing status.
+3. Record newly discovered issues, limitations, and deployment blockers.
+4. Record pending decisions and the next recommended action.
+5. Remove outdated information that no longer reflects the codebase.
+
+MEMORY.md must remain concise, accurate, and relevant.
+
+Never store passwords, JWTs, API keys, environment variable values, private user data, or other sensitive credentials in MEMORY.md.
+
+Do not mark a feature as tested, completed, committed, or deployed unless that status has been verified.
+
+MEMORY.md provides working context. It does not replace source code, architectural documentation, CHANGELOG.md, or explicit user instructions.
+
+If MEMORY.md conflicts with the current source code, investigate the discrepancy before proceeding.

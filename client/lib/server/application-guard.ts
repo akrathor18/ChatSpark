@@ -1,4 +1,4 @@
-﻿import { redirect } from "next/navigation";
+import { redirect } from "next/navigation";
 import { verifyApplicationIdentity } from "./application-identity";
 
 export async function guardApplicationRoute(onboarding: boolean) {
@@ -7,5 +7,5 @@ export async function guardApplicationRoute(onboarding: boolean) {
     if (identity.kind !== "authenticated") return false;
     if (onboarding && identity.isOnboarded) redirect("/chat");
     if (!onboarding && !identity.isOnboarded) redirect("/onboarding");
-    return true;
+    return identity.accountId;
 }

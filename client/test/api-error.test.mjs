@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { afterEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AxiosError, AxiosHeaders, CanceledError } from "axios";
 import ts from "typescript";
@@ -39,9 +39,19 @@ const { useConversationStore } = await import("../features/chat/store/useConvers
 const { useMessageStore } = await import("../features/chat/store/useMessageStore.ts");
 const { useProfileStore } = await import("../features/profile/store/useProfileStore.ts");
 const { sendMessage } = await import("../features/chat/services/message.service.ts");
+const { acceptVerifiedAccount, captureSession, sessionStore, terminateSession, beginCredentialTransition } =
+    await import("../lib/session.ts");
+const accountId = "123456789012345678901234";
+const activateFixture = () => {
+    sessionStore.setState(sessionStore.getInitialState(), true);
+    acceptVerifiedAccount(accountId);
+};
+beforeEach(activateFixture);
+
 const defaultAdapter = api.defaults.adapter;
 
 afterEach(() => {
+    terminateSession();
     api.defaults.adapter = defaultAdapter;
     delete globalThis.window;
     delete globalThis.document;
@@ -131,19 +141,22 @@ test("unwraps successful responses and keeps the credential and timeout defaults
     assert.deepEqual(await api.get("/fixture"), { value: 42 });
 });
 
-test("401 redirects without client-side cookie deletion while 403 stays in place", async () => {
-    const writes = [];
-    globalThis.window = { location: { href: "/chat" } };
-    globalThis.document = { set cookie(value) { writes.push(value); } };
-    respondWithFailure(403);
-    await assert.rejects(api.get("/fixture"), { kind: "forbidden" });
-    assert.equal(window.location.href, "/chat");
-    assert.deepEqual(writes, []);
+test("only current coded auth failures end the session", async () => {
+    api.defaults.adapter = async config => {
+        const error = httpFailure(403, { message: "Forbidden" });
+        error.config = config;
+        throw error;
+    };
+    await assert.rejects(api.get("/users/profile"), { kind: "forbidden" });
+    assert.equal(sessionStore.getState().status, "active");
 
-    respondWithFailure(401, { message: "Session expired" });
-    await assert.rejects(api.get("/fixture"), { kind: "authentication", message: "Session expired" });
-    assert.equal(window.location.href, "/sign-in");
-    assert.deepEqual(writes, []);
+    api.defaults.adapter = async config => {
+        const error = httpFailure(403, { message: "Invalid token", code: "AUTH_INVALID" });
+        error.config = config;
+        throw error;
+    };
+    await assert.rejects(api.get("/users/profile"), { kind: "cancelled" });
+    assert.equal(sessionStore.getState().status, "locked");
 });
 
 test("server-side 401 rejects without requiring a browser global", async () => {
@@ -173,6 +186,7 @@ test("stores retain display strings and reset loading while preserving structure
     assert.equal(await useAuthStore.getState().login("test@example.test", "fixture"), false);
     assert.equal(useAuthStore.getState().isLoading, false);
     assert.equal(useAuthStore.getState().error, "Server feedback");
+    activateFixture();
     await useUserStore.getState().searchUsers("fixture");
     assert.equal(useUserStore.getState().isSearching, false);
     assert.equal(useUserStore.getState().error, "Server feedback");
@@ -243,4 +257,85 @@ test("an aborted username check cannot overwrite a newer result", async () => {
     assert.equal(useProfileStore.getState().usernameAvailable, true);
     assert.equal(useProfileStore.getState().usernameCheckValue, "newer");
     assert.equal(useProfileStore.getState().isCheckingUsername, false);
+});
+
+test("termination locks synchronously, aborts work and fences stale server activation", () => {
+    const scope = captureSession();
+    useMessageStore.setState({ messages: { old: [{ id: "old" }] }, isLoading: true });
+    let stateOnAbort;
+    scope.signal.addEventListener("abort", () => { stateOnAbort = sessionStore.getState().status; });
+    const transition = beginCredentialTransition();
+    assert.equal(stateOnAbort, "locked");
+    assert.equal(transition.accountId, accountId);
+    assert.deepEqual(useMessageStore.getState().messages, {});
+    assert.equal(useMessageStore.getState().isLoading, false);
+    transition.finish("Sign-out unconfirmed", true);
+    acceptVerifiedAccount(accountId);
+    assert.equal(sessionStore.getState().status, "locked");
+    assert.equal(beginCredentialTransition(), null);
+});
+
+test("an old private request cannot apply its late 401 to a replacement generation", async () => {
+    let rejectOld;
+    api.defaults.adapter = config => new Promise((_, reject) => {
+        assert.equal(config.headers.get("X-ChatSpark-Expected-Account"), accountId);
+        rejectOld = () => {
+            const error = httpFailure(401, { message: "Expired", code: "AUTH_EXPIRED" });
+            error.config = config;
+            reject(error);
+        };
+    });
+    const old = api.get("/users/profile");
+    const rejected = assert.rejects(old, { kind: "cancelled" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof rejectOld, "function");
+    terminateSession();
+    // Model a separately verified replacement while the old adapter completes.
+    sessionStore.setState({
+        status: "active", accountId: "123456789012345678901235",
+        generation: sessionStore.getState().generation + 1, controller: new AbortController(),
+    });
+    rejectOld();
+    await rejected;
+    assert.equal(sessionStore.getState().status, "active");
+});
+
+test("old optimistic rollback and loading completion cannot repopulate cleared stores", async () => {
+    const before = { conversationId: "old" };
+    useConversationStore.setState({ conversations: [before] });
+    let fail;
+    api.defaults.adapter = config => new Promise((_, reject) => {
+        fail = () => {
+            const error = httpFailure(503, { message: "Fixture" });
+            error.config = config;
+            reject(error);
+        };
+    });
+    const operation = useConversationStore.getState().deleteChatForUser("old");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof fail, "function");
+    terminateSession();
+    const replacement = { conversationId: "new" };
+    useConversationStore.setState({ conversations: [replacement], isLoading: true });
+    fail();
+    await operation;
+    assert.deepEqual(useConversationStore.getState().conversations, [replacement]);
+    assert.equal(useConversationStore.getState().isLoading, true);
+});
+
+test("logout locks before I/O and a network failure leaves recovery explicit", async () => {
+    useProfileStore.setState({ user: { _id: accountId } });
+    let calls = 0;
+    api.defaults.adapter = async config => {
+        calls++;
+        assert.equal(sessionStore.getState().status, "locked");
+        assert.equal(useProfileStore.getState().user, null);
+        assert.equal(config.headers.get("X-ChatSpark-Expected-Account"), accountId);
+        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+    };
+    assert.equal(await useAuthStore.getState().logout(), false);
+    assert.equal(calls, 1);
+    assert.equal(sessionStore.getState().ambiguous, true);
+    assert.match(sessionStore.getState().notice, /could not be confirmed/);
+    assert.equal(useAuthStore.getState().isLoading, false);
 });

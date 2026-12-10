@@ -1,4 +1,5 @@
 "use client"
+import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
 import { useMemo, memo, useState, useRef, useEffect } from "react"
 import dynamic from "next/dynamic"
@@ -414,7 +415,7 @@ const MessageItem = memo(({
   // Auto-focus textarea when edit mode opens
   useEffect(() => {
     if (isEditing) {
-      setTimeout(() => {
+      sessionTimeout(captureSession(), () => {
         if (editInputRef.current) {
           editInputRef.current.focus()
           editInputRef.current.setSelectionRange(
@@ -449,15 +450,18 @@ const MessageItem = memo(({
       setIsEditing(false)
       return
     }
+    const scope = captureSession()
+    if (!isCurrentSession(scope)) return
     setIsSaving(true)
     setEditError(null)
     try {
       await onEditMessage?.(message.id, trimmed)
+      if (!isCurrentSession(scope)) return
       setIsEditing(false)
     } catch {
-      setEditError("Failed to update message. Please try again.")
+      if (isCurrentSession(scope)) setEditError("Failed to update message. Please try again.")
     } finally {
-      setIsSaving(false)
+      if (isCurrentSession(scope)) setIsSaving(false)
     }
   }
 

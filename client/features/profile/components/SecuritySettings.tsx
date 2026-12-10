@@ -1,4 +1,5 @@
 "use client"
+import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
 import { useState, useRef, useEffect } from "react"
 import { Lock, LogOut, Trash2, Eye, EyeOff, ChevronDown } from "lucide-react"
@@ -59,13 +60,15 @@ export function SecuritySettings({
       return
     }
     
+    const scope = captureSession()
     const isSuccess = await onPasswordSubmit({ currentPassword, newPassword })
+    if (!isCurrentSession(scope)) return
     if (isSuccess) {
       setSuccess("Password updated successfully!")
       setCurrentPassword("")
       setNewPassword("")
       setConfirmPassword("")
-      setTimeout(() => {
+      sessionTimeout(scope, () => {
           setIsPasswordOpen(false)
           setSuccess("")
       }, 2000)

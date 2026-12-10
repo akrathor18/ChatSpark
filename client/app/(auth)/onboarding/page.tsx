@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { captureSession, isCurrentSession } from "@/lib/session"
 import { useUsernameAvailability } from "@/features/profile/hooks/useUsernameAvailability"
 import { useProfile } from "@/features/profile/hooks/useProfile"
 
@@ -182,7 +183,8 @@ export default function OnboardingPage() {
   // --- Submit ---
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (status !== "available") return
+    const scope = captureSession()
+    if (status !== "available" || !isCurrentSession(scope)) return
 
     setIsSubmitting(true)
 
@@ -190,6 +192,7 @@ export default function OnboardingPage() {
       // Upload avatar if a new file is selected and not yet uploaded
       if (avatarFile && !avatarUploaded) {
         const uploadSuccess = await uploadProfilePic(avatarFile)
+        if (!isCurrentSession(scope)) return
         if (!uploadSuccess) {
           setAvatarError("Failed to upload profile picture. Please try again.")
           setIsSubmitting(false)
@@ -204,15 +207,16 @@ export default function OnboardingPage() {
         bio: userBio,
       })
 
+      if (!isCurrentSession(scope)) return
       // Update username
       const success = await updateUsername(username)
-      if (success) {
+      if (success && isCurrentSession(scope)) {
         router.push("/chat")
       }
     } catch (error) {
-      console.error("Failed to complete onboarding:", error)
+      if (isCurrentSession(scope)) console.error("Failed to complete onboarding:", error)
     } finally {
-      setIsSubmitting(false)
+      if (isCurrentSession(scope)) setIsSubmitting(false)
     }
   }
 

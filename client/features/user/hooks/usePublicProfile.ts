@@ -1,3 +1,4 @@
+import { sessionStore } from "@/lib/session";
 import { useEffect, useCallback } from "react"
 import { useRouter } from "next/navigation"
 import { profileService } from "../services/profileService"
@@ -66,8 +67,13 @@ export function usePublicProfile(username: string, currentUsername: string) {
   // ── Navigate to chat ───────────────────────────────────────────────────
   const handleMessage = useCallback(async () => {
     if (!user) return
+    const generation = sessionStore.getState().generation
     setMessageLoading(true)
     await new Promise((r) => setTimeout(r, 500)) // optimistic delay
+    if (generation !== sessionStore.getState().generation) {
+      setMessageLoading(false)
+      return
+    }
     router.push(`/chat?user=${user._id}`)
   }, [user, router, setMessageLoading])
 

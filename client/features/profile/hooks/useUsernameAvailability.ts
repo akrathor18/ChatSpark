@@ -1,5 +1,6 @@
-﻿"use client";
+"use client";
 
+import { captureSession, sessionTimeout } from "@/lib/session";
 import { useEffect } from "react";
 import { useProfileStore } from "../store/useProfileStore";
 
@@ -12,9 +13,9 @@ export function useUsernameAvailability(username: string, enabled: boolean) {
         if (!candidate) return;
 
         const controller = new AbortController();
-        const timer = setTimeout(() => void checkUsername(candidate, controller.signal), 500);
+        const cancel = sessionTimeout(captureSession(), () => void checkUsername(candidate, controller.signal), 500);
         return () => {
-            clearTimeout(timer);
+            cancel();
             controller.abort();
         };
     }, [candidate, checkUsername]);

@@ -4,7 +4,7 @@ import { cookies, headers } from "next/headers";
 import { applicationCookieName, isSessionToken, proxyHeaders, trustedBackend } from "./application-session";
 
 type Identity =
-    | { kind: "authenticated"; isOnboarded: boolean }
+    | { kind: "authenticated"; accountId: string; isOnboarded: boolean }
     | { kind: "unauthenticated" | "unavailable" };
 
 export const verifyApplicationIdentity = cache(async (): Promise<Identity> => {
@@ -23,7 +23,7 @@ export const verifyApplicationIdentity = cache(async (): Promise<Identity> => {
         const { id, isOnboarded } = await response.json();
         if (typeof id !== "string" || !/^[a-f0-9]{24}$/i.test(id) ||
             typeof isOnboarded !== "boolean") return { kind: "unavailable" };
-        return { kind: "authenticated", isOnboarded };
+        return { kind: "authenticated", accountId: id.toLowerCase(), isOnboarded };
     } catch {
         return { kind: "unavailable" };
     }

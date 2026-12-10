@@ -1,3 +1,4 @@
+import { captureSession, isCurrentSession, registerPrivateReset } from "@/lib/session";
 import { getApiErrorMessage } from "@/api/api-error";
 import { create } from "zustand";
 import * as conversationService from "@/features/chat/services/conversation.service";
@@ -56,10 +57,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     replyingTo: null,
 
     fetchConversations: async () => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         try {
             set({ isLoading: true, error: null });
 
             const res: any = await conversationService.fetchConversations("");
+            if (!isCurrentSession(scope)) return;
             
             // Handle both { data: [...] } and raw [...]
             const conversationList = Array.isArray(res) 
@@ -72,6 +76,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             });
 
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("ConversationStore: fetchConversations error", error);
             set({ isLoading: false, error: getApiErrorMessage(error) });
             throw error;
@@ -79,10 +84,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     },
 
     createConversation: async (userId) => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         try {
             set({ isLoading: true, error: null });
 
             const res = await conversationService.createConversation(userId);
+            if (!isCurrentSession(scope)) return;
 
             const newConv = res.data;
 
@@ -105,6 +113,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
             return newConv;
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.log(error);
             set({ isLoading: false, error: getApiErrorMessage(error) });
             throw error;
@@ -147,6 +156,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     },
 
     markAsRead: async (id: string) => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         try {
             // Optimistic update
             set((state) => ({
@@ -158,12 +169,16 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             }));
 
             await conversationService.markAsRead(id);
+            if (!isCurrentSession(scope)) return;
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("Failed to mark as read:", error);
         }
     },
 
     deleteChatForUser: async (conversationId: string) => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         const { conversations, selectedConversationId, fetchConversations } = get();
 
         // Optimistic: remove from state immediately
@@ -180,7 +195,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
         try {
             await conversationService.deleteChatForUser(conversationId);
+            if (!isCurrentSession(scope)) return;
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("Failed to delete chat:", error);
             // Rollback on failure
             set({ conversations: backup });
@@ -271,6 +288,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     },
 
     blockUser: async (targetId: string) => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         // Optimistic update
         const backup = [...get().blockedByMe];
         set((state) => ({
@@ -279,7 +298,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
         try {
             await profileService.blockUser(targetId);
+            if (!isCurrentSession(scope)) return;
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("Failed to block user:", error);
             set({ blockedByMe: backup });
             throw error;
@@ -287,6 +308,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     },
 
     unblockUser: async (targetId: string) => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         // Optimistic update
         const backup = [...get().blockedByMe];
         set((state) => ({
@@ -295,7 +318,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
         try {
             await profileService.unblockUser(targetId);
+            if (!isCurrentSession(scope)) return;
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("Failed to unblock user:", error);
             set({ blockedByMe: backup });
             throw error;
@@ -303,13 +328,17 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     },
 
     fetchBlockedUsers: async () => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope)) return;
         try {
             const res: any = await profileService.getBlockedUsers();
+            if (!isCurrentSession(scope)) return;
             const blockedIds = Array.isArray(res)
                 ? res.map((u: any) => u._id?.toString())
                 : [];
             set({ blockedByMe: blockedIds });
         } catch (error) {
+            if (!isCurrentSession(scope)) return;
             console.error("Failed to fetch blocked users:", error);
         }
     },
@@ -351,3 +380,4 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         set({ replyingTo: message });
     },
 }));
+registerPrivateReset(() => useConversationStore.setState(useConversationStore.getInitialState(), true));

@@ -1,4 +1,5 @@
 "use client"
+import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
 import { useState, useEffect, useCallback } from "react"
 import { cn } from "@/lib/utils"
@@ -77,11 +78,11 @@ export function NewChatModal({
   useEffect(() => {
     if (!searchQuery.trim()) return
 
-    const timeout = setTimeout(() => {
+    const cancel = sessionTimeout(captureSession(), () => {
       searchUsers(searchQuery)
     }, 300)
 
-    return () => clearTimeout(timeout)
+    return () => cancel()
 
   }, [searchQuery])
 
@@ -100,7 +101,9 @@ export function NewChatModal({
           onSelectUser(user, existingConvId);
         } else {
 
+          const scope = captureSession();
           const newConv = await createConversation(user._id);
+          if (!isCurrentSession(scope)) return;
 
           const newConvId =
             newConv?.conversationId ||

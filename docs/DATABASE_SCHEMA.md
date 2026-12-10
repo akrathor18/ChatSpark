@@ -51,7 +51,7 @@ User documents may carry a `providerAccountId` string. The `unique_oauth_provide
 
 ### Socket tickets
 
-The short-lived socket ticket collection stores an account ID, frontend origin, expiry and a unique ticket hash. A TTL index removes expired records. Redemption also checks expiry explicitly and deletes a matching record atomically.
+The short-lived socket ticket collection stores an account ID, frontend origin, expiry and a unique ticket hash. A TTL index removes expired records. Redemption checks the redemption deadline and the separate verified `sessionExpiresAt` deadline before deleting a matching record atomically. Old tickets without the session deadline fail closed.
 
 ### ConversationMember (`server/src/models/conversationMembers.model.ts`)
 

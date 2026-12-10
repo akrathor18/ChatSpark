@@ -13,6 +13,8 @@ Event names are currently written inline in `server/src/socket/handlers.ts` and 
 - `register_user` joins the personal room `user_<userId>`.
 - `join_conversation` checks current membership in an existing conversation before joining the room named by the stored conversation ID.
 
+A socket belongs to a single client session generation. Its authentication ticket expires for redemption after at most 30 seconds. The separate original session deadline controls how long a redeemed connection remains authenticated. The server emits `session_expired` and disconnects the socket at that deadline. Each fresh connection still obtains a fresh ticket.
+
 ## Events
 
 | Event | Direction | Observed behavior / payload |

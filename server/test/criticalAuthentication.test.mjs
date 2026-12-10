@@ -199,23 +199,33 @@ const tokenFor = id => jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: "7d
 test("REST verifies JWT claims before querying and distinguishes deleted users from database failure", async t => {
     const id = new Types.ObjectId();
     const lookup = t.mock.method(User.collection, "findOne", async () => ({ _id: id }));
-    const req = { cookies: { token: tokenFor(String(id)) } };
+    const req = { cookies: { token: tokenFor(String(id)) }, get: () => String(id) };
     const success = response();
     let passed = false;
     await authMiddleware(req, success, () => { passed = true; });
     assert.ok(passed);
     assert.deepEqual(req.user, { id: String(id) });
 
+    for (const [expected, code, status] of [
+        [undefined, "EXPECTED_ACCOUNT_REQUIRED", 400],
+        ["abcdefabcdefabcdefabcdef", "ACCOUNT_MISMATCH", 409],
+    ]) {
+        const denied = response();
+        await authMiddleware({ ...req, get: () => expected }, denied, () => assert.fail("unexpected authorization"));
+        assert.equal(denied.statusCode, status);
+        assert.equal(denied.body.code, code);
+    }
+
     const malformed = response();
     await authMiddleware({ cookies: { token: tokenFor("invalid-id") } }, malformed, () => assert.fail());
     assert.equal(malformed.statusCode, 403);
-    assert.equal(lookup.mock.callCount(), 1);
+    assert.equal(lookup.mock.callCount(), 3);
 
     lookup.mock.mockImplementation(async () => null);
     const deleted = response();
     await authMiddleware(req, deleted, () => assert.fail());
     assert.equal(deleted.statusCode, 401);
-    assert.deepEqual(deleted.body, { message: "Unauthorized" });
+    assert.deepEqual(deleted.body, { message: "Unauthorized", code: "AUTH_ACCOUNT_DELETED" });
 
     lookup.mock.mockImplementation(async () => { throw new Error("fixture-sensitive database metadata"); });
     const reported = t.mock.method(console, "error", () => {});
@@ -237,7 +247,7 @@ test("socket authentication checks existence before and after joining the deleti
         if (previousOrigin === undefined) delete process.env.CLIENT_URL;
         else process.env.CLIENT_URL = previousOrigin;
     });
-    t.mock.method(SocketTicket, "findOneAndDelete", async () => ({ userId: id }));
+    t.mock.method(SocketTicket, "findOneAndDelete", async () => ({ userId: id, sessionExpiresAt: new Date(Date.now() + 60_000) }));
     const socket = {
         handshake: { headers: { origin: process.env.CLIENT_URL }, auth: { ticket: "a".repeat(43) } },
         data: {}, join: room => rooms.add(room), leave: room => rooms.delete(room),

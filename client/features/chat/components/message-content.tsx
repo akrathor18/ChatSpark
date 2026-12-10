@@ -1,4 +1,5 @@
 "use client"
+import { captureSession, sessionTimeout } from "@/lib/session";
 
 import React, { useState, useMemo, memo } from "react"
 import ReactMarkdown from "react-markdown"
@@ -209,7 +210,7 @@ const CodeBlock = memo(({ language, value }: CodeBlockProps) => {
   const copyToClipboard = () => {
     navigator.clipboard.writeText(value)
     setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    sessionTimeout(captureSession(), () => setCopied(false), 2000)
   }
 
   return (

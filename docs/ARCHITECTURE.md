@@ -89,6 +89,14 @@ The database module connects to MongoDB using `MONGO_URI` and sets the database 
 - Socket.IO middleware consumes a connection ticket, verifies account existence, and stores the verified user ID on `socket.data.userId`.
 - The request-local NextAuth callback establishes the application cookie and redirects to a fixed same-origin completion route.
 
+## Client session lifecycle
+
+Protected routes pass the account ID returned by backend identity verification to the client session boundary. The in-memory coordinator owns a generation and cancellation signal. Termination invalidates and locks the generation before aborting work, discarding the socket and resetting private Zustand stores. The private client tree is keyed by generation. Theme and public-profile browsing are outside the private reset boundary.
+
+Ordinary browser requests for conversations, messages, private user routes, and socket tickets send `X-ChatSpark-Expected-Account`. Authenticated logout and deletion also send it from the credential transition. The gateway validates the header format and Render compares it with the verified JWT subject. Missing or malformed values return `400 EXPECTED_ACCOUNT_REQUIRED`. Different IDs return `409 ACCOUNT_MISMATCH` before private business logic. The asserted ID grants no access. Public routes and server-only `/users/me` verification use separate contracts.
+
+Authentication failures use `AUTH_MISSING`, `AUTH_EXPIRED`, `AUTH_INVALID`, or `AUTH_ACCOUNT_DELETED`. Ordinary permission errors and `403 CSRF_REJECTED` do not terminate the session. Authentication service unavailability returns `503 AUTH_UNAVAILABLE`; transport errors also remain distinct.
+
 ## Conversation authorization
 
 REST message and conversation mutations and socket chat events verify current conversation membership using the authenticated user ID. Message-ID operations authorize against the stored parent conversation. Missing and inaccessible resources share the same HTTP 404 response. Malformed resource IDs return HTTP 400.

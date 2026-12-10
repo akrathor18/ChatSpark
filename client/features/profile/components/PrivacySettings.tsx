@@ -1,4 +1,5 @@
 "use client"
+import { captureSession, isCurrentSession } from "@/lib/session";
 
 import { Shield, Check, ShieldBan, Loader2 } from "lucide-react"
 import { Switch } from "@/components/ui/switch"
@@ -25,27 +26,32 @@ export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps)
   useEffect(() => {
     const fetchBlocked = async () => {
       setIsLoadingBlocked(true)
+      const scope = captureSession()
       try {
         const res: any = await profileService.getBlockedUsers()
+        if (!isCurrentSession(scope)) return
         setBlockedUsers(Array.isArray(res) ? res : [])
       } catch (error) {
-        console.error("Failed to fetch blocked users:", error)
+        if (isCurrentSession(scope)) console.error("Failed to fetch blocked users:", error)
       } finally {
-        setIsLoadingBlocked(false)
+        if (isCurrentSession(scope)) setIsLoadingBlocked(false)
       }
     }
     fetchBlocked()
   }, [])
 
   const handleUnblock = async (targetId: string) => {
+    const scope = captureSession()
+    if (!isCurrentSession(scope)) return
     setUnblockingId(targetId)
     try {
       await profileService.unblockUser(targetId)
+      if (!isCurrentSession(scope)) return
       setBlockedUsers((prev) => prev.filter((u) => u._id !== targetId))
     } catch (error) {
-      console.error("Failed to unblock user:", error)
+      if (isCurrentSession(scope)) console.error("Failed to unblock user:", error)
     } finally {
-      setUnblockingId(null)
+      if (isCurrentSession(scope)) setUnblockingId(null)
     }
   }
 

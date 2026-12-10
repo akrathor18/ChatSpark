@@ -1,5 +1,6 @@
 "use client"
 
+import { captureSession, sessionTimeout } from "@/lib/session"
 import { useState, useRef, useCallback, useEffect, memo } from "react"
 import {
   DropdownMenu,
@@ -43,14 +44,17 @@ export const MessageContextMenu = memo(({
   const [isHovered, setIsHovered] = useState(false)
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
-  const longPressTimer = useRef<NodeJS.Timeout | null>(null)
+  const longPressTimer = useRef<(() => void) | null>(null)
   const touchStartPos = useRef<{ x: number; y: number } | null>(null)
+
+  useEffect(() => () => longPressTimer.current?.(), [])
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
     const touch = e.touches[0]
     touchStartPos.current = { x: touch.clientX, y: touch.clientY }
 
-    longPressTimer.current = setTimeout(() => {
+    longPressTimer.current?.()
+    longPressTimer.current = sessionTimeout(captureSession(), () => {
       setIsMobileMenuOpen(true)
     }, 400)
   }, [])
@@ -64,7 +68,7 @@ export const MessageContextMenu = memo(({
     // Cancel long press if user scrolls
     if (dx > 10 || dy > 10) {
       if (longPressTimer.current) {
-        clearTimeout(longPressTimer.current)
+        longPressTimer.current()
         longPressTimer.current = null
       }
     }
@@ -72,7 +76,7 @@ export const MessageContextMenu = memo(({
 
   const handleTouchEnd = useCallback(() => {
     if (longPressTimer.current) {
-      clearTimeout(longPressTimer.current)
+      longPressTimer.current()
       longPressTimer.current = null
     }
     touchStartPos.current = null

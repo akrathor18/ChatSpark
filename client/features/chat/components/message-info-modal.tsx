@@ -1,4 +1,5 @@
 "use client"
+import { captureSession, isCurrentSession } from "@/lib/session";
 
 import { useState, useEffect, memo } from "react"
 import {
@@ -29,17 +30,19 @@ export const MessageInfoModal = memo(({ messageId, open, onOpenChange }: Message
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
+    const scope = captureSession();
     if (open && messageId) {
       setLoading(true)
       messageService.getMessageInfo(messageId)
         .then((res: any) => {
+          if (!isCurrentSession(scope)) return;
           const data = res?.data || res
           setInfo(data)
         })
         .catch((err) => {
-          console.error("Failed to fetch message info:", err)
+          if (isCurrentSession(scope)) console.error("Failed to fetch message info:", err)
         })
-        .finally(() => setLoading(false))
+        .finally(() => { if (isCurrentSession(scope)) setLoading(false); })
     } else {
       setInfo(null)
     }

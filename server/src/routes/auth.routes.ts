@@ -17,7 +17,7 @@ const router = Router();
 
 router.post("/register",              registerLimiter,      register);
 router.post("/login",                 loginLimiter,         login);
-router.post("/logout",                                      logout);
+router.post("/logout", authMiddleware, logout);
 router.post("/oauth",                 requireOAuthExchangeCaller, generalApiLimiter, oauthLimiter, oauthLogin);
 router.post("/forgot-password",       passwordResetLimiter, forgotPassword);
 router.post("/reset-password/:token", passwordResetLimiter, resetPassword);

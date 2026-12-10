@@ -72,6 +72,12 @@ REST and socket authentication require an existing account. Committed account de
 
 Next.js sets the host-only application cookie and sends the JWT to Render server-to-server. Browser REST requests use the same-origin gateway and exact-origin CSRF checks on writes. Render sockets use single-use tickets, with no browser dependency on cross-site cookies.
 
+### Session generation and credential transitions
+
+Session generations are in memory for one document. A protected server result can activate the initial generation only. Account mismatch locks it. Credentials and OAuth transitions use a fresh document for activation after backend verification. A page hidden during document navigation invalidates its existing generation, including a document later restored from browser history. Failed or ambiguous logout stays locked and requires explicit verification.
+
+Cookie-changing operations serialize within one document and remain outside session-scoped cancellation. A timeout cannot prove whether the server mutated state or the browser applied a cookie. Multi-tab and independently racing document requests are outside this boundary. No general token revocation is introduced.
+
 ### Presence and read-receipt privacy reciprocity
 
 **Observed:** Socket handlers gate online status, typing, and read receipts based on privacy settings. The read-receipt logic checks both reader and sender settings. Typing and receipt events are scoped to current conversation members. Preserve these checks when changing realtime behavior.

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { captureSession, isCurrentSession } from "@/lib/session";
+import { useEffect, useMemo, useRef } from "react";
 import { getSocket } from "@/lib/socket";
 import { useMessageStore } from "@/features/chat/store/useMessageStore";
 import { useConversationStore } from "@/features/chat/store/useConversationStore";
@@ -10,11 +11,14 @@ export const useChatSocket = (
   userId?: string,
   onNewMessage?: () => void,
 ) => {
-  const socket = getSocket();
+  const scope = useMemo(captureSession, []);
+  const socket = getSocket(scope);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
+    if (!socket || !isCurrentSession(scope)) return;
     const onConnect = () => {
+      if (!isCurrentSession(scope)) return;
 
       if (userId) {
         socket.emit("register_user");
@@ -24,6 +28,7 @@ export const useChatSocket = (
     };
 
     const onReceiveMessage = (message: any) => {
+      if (!isCurrentSession(scope)) return;
       const convId = message.conversationId?.toString();
       const sendId = message.senderId?.toString();
       const currentUserId = userId?.toString();
@@ -77,6 +82,7 @@ export const useChatSocket = (
     };
 
     const onMessagesRead = (data: any) => {
+      if (!isCurrentSession(scope)) return;
       const { conversationId: convId, messageIds } = data;
       messageIds.forEach((id: string) => {
         useMessageStore.getState().updateMessage(convId, id, { status: "read" });
@@ -84,6 +90,7 @@ export const useChatSocket = (
     };
 
     const onMessageFailed = (data: any) => {
+      if (!isCurrentSession(scope)) return;
       const { tempId, error } = data;
       if (conversationId) {
         useMessageStore.getState().updateMessage(conversationId, tempId, {
@@ -94,37 +101,45 @@ export const useChatSocket = (
     };
 
     const onUserOnline = ({ userId }: any) => {
+      if (!isCurrentSession(scope)) return;
       useConversationStore.getState().setUserOnline(userId, true);
     };
 
     const onUserOffline = ({ userId, lastSeen }: any) => {
+      if (!isCurrentSession(scope)) return;
       useConversationStore.getState().setUserOnline(userId, false, lastSeen);
     };
 
     const onOnlineUsers = (users: string[]) => {
+      if (!isCurrentSession(scope)) return;
       users.forEach((id) => {
         useConversationStore.getState().setUserOnline(id, true);
       });
     };
 
     const onDisconnect = () => {
+      if (!isCurrentSession(scope)) return;
       useConversationStore.getState().resetOnlineUsers();
     };
 
     const onTyping = ({ conversationId: convId, userId: uid }: any) => {
+      if (!isCurrentSession(scope)) return;
       useConversationStore.getState().setTyping(convId, uid, true);
     };
 
     const onStopTyping = ({ conversationId: convId, userId: uid }: any) => {
+      if (!isCurrentSession(scope)) return;
       useConversationStore.getState().setTyping(convId, uid, false);
     };
 
     const onChatRestored = ({ conversationId: convId }: any) => {
+      if (!isCurrentSession(scope)) return;
       // Re-fetch conversations so the restored chat appears in sidebar
       useConversationStore.getState().fetchConversations();
     };
 
     const onUserBlocked = ({ blockerId, targetId }: any) => {
+      if (!isCurrentSession(scope)) return;
       const currentUserId = userId?.toString();
       if (blockerId === currentUserId) {
         // I blocked someone
@@ -136,6 +151,7 @@ export const useChatSocket = (
     };
 
     const onUserUnblocked = ({ blockerId, targetId }: any) => {
+      if (!isCurrentSession(scope)) return;
       const currentUserId = userId?.toString();
       if (blockerId === currentUserId) {
         // I unblocked someone
@@ -147,6 +163,7 @@ export const useChatSocket = (
     };
 
     const onMessageBlocked = (data: any) => {
+      if (!isCurrentSession(scope)) return;
       const { conversationId: convId, tempId } = data;
       if (convId) {
         useMessageStore.getState().updateMessage(convId, tempId, {
@@ -157,6 +174,7 @@ export const useChatSocket = (
     };
 
     const onMessageUnsent = (data: any) => {
+      if (!isCurrentSession(scope)) return;
       const { conversationId: convId, messageId } = data;
       if (convId && messageId) {
         useMessageStore.getState().markAsUnsent(convId, messageId);
@@ -164,6 +182,7 @@ export const useChatSocket = (
     };
 
     const onMessageEdited = ({ message }: any) => {
+      if (!isCurrentSession(scope)) return;
       const convId = message?.conversationId?.toString();
       const msgId = message?._id?.toString();
       if (!convId || !msgId) return;
@@ -195,15 +214,21 @@ export const useChatSocket = (
     socket.on("message_unsent", onMessageUnsent);
     socket.on("message_edited", onMessageEdited);
 
-    if (socket.connected) {
-      onConnect();
-    }
+    if (socket.connected) onConnect();
+    else if (!socket.active) socket.connect();
 
     if (conversationId && userId) {
       socket.emit("mark_read", { conversationId });
     }
 
+    const stopTimer = () => {
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    };
+    scope?.signal.addEventListener("abort", stopTimer, { once: true });
     return () => {
+      scope?.signal.removeEventListener("abort", stopTimer);
+      stopTimer();
       socket.off("connect", onConnect);
       socket.off("receive_message", onReceiveMessage);
       socket.off("messages_read", onMessagesRead);
@@ -224,16 +249,16 @@ export const useChatSocket = (
       socket.off("message_edited", onMessageEdited);
     };
 
-  }, [conversationId, userId]);
+  }, [conversationId, userId, socket, scope, onNewMessage]);
 
   useEffect(() => {
-    if (conversationId) {
+    if (socket && isCurrentSession(scope) && conversationId) {
       socket.emit("join_conversation", conversationId);
     }
-  }, [conversationId]);
+  }, [conversationId, socket, scope]);
 
   const sendMessage = (content: string, replyToId?: string) => {
-    if (!conversationId || !userId) return;
+    if (!socket || !isCurrentSession(scope) || !conversationId || !userId) return;
 
     // Stop typing immediately when sending
     stopTyping();
@@ -278,7 +303,7 @@ export const useChatSocket = (
   };
 
   const startTyping = () => {
-    if (!conversationId) return;
+    if (!socket || !isCurrentSession(scope) || !conversationId) return;
 
     // Emit "typing" only at the start of each debounce window.
     // If no timeout is pending, this is the first keystroke of a new burst.
@@ -294,7 +319,7 @@ export const useChatSocket = (
   };
 
   const stopTyping = () => {
-    if (!conversationId) return;
+    if (!socket || !isCurrentSession(scope) || !conversationId) return;
 
     if (typingTimeoutRef.current) {
         clearTimeout(typingTimeoutRef.current);

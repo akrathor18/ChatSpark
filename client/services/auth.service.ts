@@ -9,8 +9,8 @@ export const register = async (name: string, email: string, password: string) =>
     return api.post("/auth/register", { name, email, password });
 }
 
-    export const logout = async () => {
-        return api.post("/auth/logout");
+    export const logout = async (credentialAccount?: string) => {
+        return api.post("/auth/logout", undefined, { credentialAccount });
     }
 
 export const forgotPassword = async (email: string) => {

@@ -1,9 +1,10 @@
-﻿import mongoose, { Schema } from "mongoose";
+import mongoose, { Schema } from "mongoose";
 
 const socketTicketSchema = new Schema({
     hash: { type: String, required: true, unique: true },
     userId: { type: Schema.Types.ObjectId, required: true },
     origin: { type: String, required: true },
+    sessionExpiresAt: { type: Date, required: true },
     expiresAt: { type: Date, required: true },
 });
 
