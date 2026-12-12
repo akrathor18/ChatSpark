@@ -1,4 +1,5 @@
 import "server-only";
+import { uuid } from "../transition-id";
 import { NextRequest, NextResponse } from "next/server";
 import {
     applicationCookieName, clearApplicationCookie, frontendOrigin, noStoreHeaders,
@@ -52,6 +53,11 @@ export async function handleGateway(request: NextRequest, segments: string[]) {
         const target = new URL(path, trustedBackend());
         target.search = request.nextUrl.search;
         const headers = proxyHeaders(request.headers, request.cookies.get(applicationCookieName())?.value);
+        const issuance = request.headers.get("X-ChatSpark-Expected-Issuance");
+        if (issuance !== null) {
+            if (!uuid(issuance)) return failure(400, "Invalid expected issuance");
+            headers.set("X-ChatSpark-Expected-Issuance", issuance);
+        }
         const expectedAccount = request.headers.get("X-ChatSpark-Expected-Account");
         if (expectedAccount !== null) {
             if (!/^[a-f0-9]{24}$/i.test(expectedAccount)) {

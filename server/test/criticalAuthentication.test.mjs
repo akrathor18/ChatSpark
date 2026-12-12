@@ -6,7 +6,9 @@ import mongoose, { Types } from "mongoose";
 process.env.JWT_SECRET = "fixture-session-signing-key-only";
 process.env.BREVO_API_KEY = "fixture-mail-key-only";
 const secret = "fixture-oauth-exchange-key-for-local-tests";
-const oauthIdentity = {
+const transitionId = crypto.randomUUID();
+const issuance = crypto.randomUUID();
+const oauthIdentity = { transitionId,
     provider: "google", providerAccountId: "google_fixture_101",
     email: "person@example.test", emailVerified: true, name: "Fixture Person",
 };
@@ -27,7 +29,7 @@ const { toAccountDto, toConversationParticipant, toPublicProfile, toUserSummary 
 
 function response() {
     return {
-        statusCode: 200, cookies: [], setHeader() {},
+        locals: {}, statusCode: 200, cookies: [], setHeader() {},
         status(code) { this.statusCode = code; return this; },
         json(body) { this.body = JSON.parse(JSON.stringify(body)); return this; },
         cookie(...args) { this.cookies.push(args); return this; },
@@ -61,7 +63,7 @@ function fixture(t, initial = []) {
 test("credentials registration and login use password verification and safe responses", async t => {
     const rows = fixture(t);
     const registered = response();
-    await register({ body: { email: "Person@Example.test", name: "Person", password: "fixture password" } }, registered);
+    await register({ body: { transitionId, email: "Person@Example.test", name: "Person", password: "fixture password" } }, registered);
     assert.equal(registered.statusCode, 201);
     assert.ok(registered.body.token);
     assert.equal(registered.cookies.length, 0);
@@ -70,15 +72,16 @@ test("credentials registration and login use password verification and safe resp
     rows[0].resetPasswordToken = "fixture-hash";
     rows[0].resetPasswordExpires = new Date();
     const loggedIn = response();
-    await login({ body: { email: "Person@Example.test", password: "fixture password" } }, loggedIn);
+    await login({ body: { transitionId, email: "Person@Example.test", password: "fixture password" } }, loggedIn);
     assert.equal(loggedIn.statusCode, 200);
+    assert.notEqual(jwt.decode(loggedIn.body.token).jti, jwt.decode(registered.body.token).jti);
     assert.equal(loggedIn.body.user._id, registered.body.user._id);
     for (const key of ["password", "resetPasswordToken", "resetPasswordExpires", "providerAccountId"]) {
         assert.ok(!Object.hasOwn(loggedIn.body.user, key));
         assert.ok(!Object.hasOwn(registered.body.user, key));
     }
     const denied = response();
-    await login({ body: { email: "Person@Example.test", password: "wrong fixture password" } }, denied);
+    await login({ body: { transitionId, email: "Person@Example.test", password: "wrong fixture password" } }, denied);
     assert.equal(denied.statusCode, 400);
     assert.equal(denied.body.message, "Invalid email or password");
     assert.equal(denied.cookies.length, 0);
@@ -194,12 +197,12 @@ test("account, public and participant DTOs explicitly filter nested and top-leve
     }
 });
 
-const tokenFor = id => jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: "7d" });
+const tokenFor = id => jwt.sign({ id, jti: issuance, transitionId }, process.env.JWT_SECRET, { expiresIn: "7d" });
 
 test("REST verifies JWT claims before querying and distinguishes deleted users from database failure", async t => {
     const id = new Types.ObjectId();
     const lookup = t.mock.method(User.collection, "findOne", async () => ({ _id: id }));
-    const req = { cookies: { token: tokenFor(String(id)) }, get: () => String(id) };
+    const req = { cookies: { token: tokenFor(String(id)) }, get: name => name.endsWith("Issuance") ? issuance : String(id) };
     const success = response();
     let passed = false;
     await authMiddleware(req, success, () => { passed = true; });
@@ -216,10 +219,14 @@ test("REST verifies JWT claims before querying and distinguishes deleted users f
         assert.equal(denied.body.code, code);
     }
 
+    const staleIssuance = response();
+    await authMiddleware({ ...req, get: name => name.endsWith("Issuance") ? crypto.randomUUID() : String(id) },
+        staleIssuance, () => assert.fail("same-account stale issuance admitted"));
+    assert.equal(staleIssuance.body.code, "ISSUANCE_MISMATCH");
     const malformed = response();
     await authMiddleware({ cookies: { token: tokenFor("invalid-id") } }, malformed, () => assert.fail());
     assert.equal(malformed.statusCode, 403);
-    assert.equal(lookup.mock.callCount(), 3);
+    assert.equal(lookup.mock.callCount(), 4);
 
     lookup.mock.mockImplementation(async () => null);
     const deleted = response();

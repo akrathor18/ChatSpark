@@ -26,7 +26,7 @@ async function verifiedGitHubEmail(accessToken: string) {
     return (verified.find(entry => entry.primary === true) ?? verified[0])?.email;
 }
 
-export async function exchangeOAuthIdentity(account: Account, profile: unknown, user: User, clientIp: string) {
+export async function exchangeOAuthIdentity(account: Account, profile: unknown, user: User, clientIp: string, transitionId: string) {
     const base = process.env.AUTH_BACKEND_URL;
     const secret = process.env.OAUTH_EXCHANGE_SECRET;
     if (!isIP(clientIp) || !base || !secret || !/^[!-~]{32,}$/.test(secret)) throw new Error("OAuth exchange is unavailable");
@@ -59,7 +59,7 @@ export async function exchangeOAuthIdentity(account: Account, profile: unknown, 
             "X-ChatSpark-Client-IP": clientIp,
         },
         body: JSON.stringify({
-            provider, providerAccountId, email, emailVerified: true,
+            provider, providerAccountId, transitionId, email, emailVerified: true,
             name: user.name, image: user.image,
         }),
         cache: "no-store",

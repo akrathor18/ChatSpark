@@ -264,13 +264,13 @@ export function ProfileContainer() {
   }
 
   const onSignOut = async () => {
-    if (await logout()) window.location.replace("/")
+    if (await logout()) window.location.replace("/sign-in")
   }
 
   const onDeleteAccount = async () => {
     if (window.confirm("Are you sure you want to delete your account? This action cannot be undone.")) {
       const success = await deleteAccount()
-      if (success) window.location.replace("/")
+      if (success) window.location.replace("/sign-in")
     }
   }
 

@@ -26,7 +26,7 @@ The frontend is a Next.js App Router application under `client/app/`.
 
 Shared concerns include:
 
-- `client/api/axios.ts` calls the same-origin Next.js gateway. Next verifies protected page identity against Render and holds the backend JWT in a server-set HttpOnly cookie. See [credential handoff deployment](CREDENTIAL_HANDOFF_DEPLOYMENT.md).
+- `client/api/axios.ts` calls the same-origin Next.js gateway. Next verifies identity against Render through a dedicated no-store endpoint and holds the backend JWT in a server-set HttpOnly cookie. See [credential handoff deployment](CREDENTIAL_HANDOFF_DEPLOYMENT.md).
 - `client/lib/socket.ts`: singleton Socket.IO client configured with credentials.
 - `client/store/`: global auth and user stores.
 
@@ -91,9 +91,11 @@ The database module connects to MongoDB using `MONGO_URI` and sets the database 
 
 ## Client session lifecycle
 
-Protected routes pass the account ID returned by backend identity verification to the client session boundary. The in-memory coordinator owns a generation and cancellation signal. Termination invalidates and locks the generation before aborting work, discarding the socket and resetting private Zustand stores. The private client tree is keyed by generation. Theme and public-profile browsing are outside the private reset boundary.
+Chat, profile, and onboarding serve a neutral shell. Middleware can redirect a missing cookie. Once local eligibility is established, the browser requests `/api/auth/identity`. Next forwards the HttpOnly application cookie to Render's `/users/me` and returns only the verified account ID, onboarding flag, issuance reference and transition ID. The browser rechecks durable state before mounting the generation-keyed subtree. This adds a browser round trip on protected cold loads. Cached HTML and RSC contain no private identity props.
 
-Ordinary browser requests for conversations, messages, private user routes, and socket tickets send `X-ChatSpark-Expected-Account`. Authenticated logout and deletion also send it from the credential transition. The gateway validates the header format and Render compares it with the verified JWT subject. Missing or malformed values return `400 EXPECTED_ACCOUNT_REQUIRED`. Different IDs return `409 ACCOUNT_MISMATCH` before private business logic. The asserted ID grants no access. Public routes and server-only `/users/me` verification use separate contracts.
+The document's Zustand session owns private access, cancellation, resets and socket disposal. The root browser adapter reads the origin's versioned localStorage head and separate denial records. BroadcastChannel and storage events wake the same reconciliation function. A denial locks before credential I/O. Positive commits require a Web Lock, matching intent and backend verification. The browser conceals and terminates the private generation on hide or page departure. Visible documents reverify on return, coalesce concurrent checks and reuse an active verification on focus for up to 60 seconds.
+
+Private requests, including logout, deletion and ticket issuance, carry `X-ChatSpark-Expected-Account` and `X-ChatSpark-Expected-Issuance`. The gateway validates their syntax and Express compares them to signed claims before admitting the request. Account mismatch returns `409 ACCOUNT_MISMATCH`. A missing or mismatching issuance returns `409 ISSUANCE_MISMATCH`. Each credential JWT has an independently generated jti and an explicit transition ID. Public DTOs and the server-only identity lookup use separate contracts.
 
 Authentication failures use `AUTH_MISSING`, `AUTH_EXPIRED`, `AUTH_INVALID`, or `AUTH_ACCOUNT_DELETED`. Ordinary permission errors and `403 CSRF_REJECTED` do not terminate the session. Authentication service unavailability returns `503 AUTH_UNAVAILABLE`; transport errors also remain distinct.
 

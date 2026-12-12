@@ -44,7 +44,7 @@ const backend = "https://backend.example.test";
 const secret = "test-only-proxy-secret-long-enough";
 const oauthSecret = "test-only-oauth-secret-long-enough";
 Object.assign(process.env, {
-    NODE_ENV: "test", NEXTAUTH_URL: app, AUTH_BACKEND_URL: backend + "/api",
+    NEXTAUTH_SECRET: "fixture-only-state-binding", NODE_ENV: "test", NEXTAUTH_URL: app, AUTH_BACKEND_URL: backend + "/api",
     API_PROXY_SECRET: secret, OAUTH_EXCHANGE_SECRET: oauthSecret,
 });
 delete process.env.VERCEL;
@@ -52,11 +52,16 @@ delete process.env.VERCEL;
 const token = label => `fixture.${Buffer.from(JSON.stringify({
     exp: Math.floor(Date.now() / 1000) + 60, label,
 })).toString("base64url")}.signature`;
+const issuance = crypto.randomUUID();
+const transitionId = crypto.randomUUID();
 const accountId = "123456789012345678901234";
 let identityCookie;
 globalThis.fixtureCookies = async () => ({ get: () => identityCookie && ({ value: identityCookie }) });
 globalThis.fixtureHeaders = async () => new Headers();
 globalThis.fixtureNextAuth = options => async request => {
+    if (request.nextUrl.pathname.startsWith("/api/auth/signin/")) {
+        return Response.json({ url: "https://accounts.google.com/o/oauth2/v2/auth?state=fixture-state" });
+    }
     const name = request.nextUrl.searchParams.get("fixture");
     const provider = "google";
     const account = { provider, providerAccountId: name };
@@ -75,7 +80,7 @@ globalThis.fixtureNextAuth = options => async request => {
 const { NextRequest, NextResponse } = await import("next/server");
 const { handleGateway } = await import("../lib/server/api-gateway.ts");
 const { applicationCookieName, setApplicationCookie } = await import("../lib/server/application-session.ts");
-const { guardApplicationRoute } = await import("../lib/server/application-guard.ts");
+const { GET: verifyRoute } = await import("../app/api/auth/identity/route.ts");
 const { verifyApplicationIdentity } = await import("../lib/server/application-identity.ts");
 const { GET: oauthCallback } = await import("../app/api/auth/[...nextauth]/route.ts");
 const { default: api } = await import("../api/axios.ts");
@@ -186,8 +191,17 @@ test("OAuth callback credentials are request-local and issued only on the fixed 
         await new Promise(resolve => setTimeout(resolve, providerAccountId === "first" ? 15 : 1));
         return Response.json({ token: token(providerAccountId) });
     });
+    const start = await oauthCallback(new NextRequest(app + "/api/auth/signin/google", {
+        method: "POST", body: new URLSearchParams({ transitionId, callbackUrl: "/api/auth/complete" }),
+    }), { params: Promise.resolve({ nextauth: ["signin", "google"] }) });
+    const binding = start.cookies.get("chatspark-oauth-dev");
+    assert.equal(binding.httpOnly, true);
+    const replay = await oauthCallback(new NextRequest(app + "/api/auth/callback/google?state=unrelated", {
+        headers: { cookie: "chatspark-oauth-dev=" + binding.value },
+    }), { params: Promise.resolve({ nextauth: ["callback", "google"] }) });
+    assert.equal(replay.cookies.get(applicationCookieName()), undefined);
     const call = name => oauthCallback(
-        new NextRequest(app + "/api/auth/callback/google?fixture=" + name),
+        new NextRequest(app + "/api/auth/callback/google?state=fixture-state&fixture=" + name, { headers: { cookie: "chatspark-oauth-dev=" + binding.value } }),
         { params: Promise.resolve({ nextauth: ["callback", "google"] }) },
     );
     const responses = await Promise.all([call("first"), call("second"), call("denied"), call("foreign")]);
@@ -195,8 +209,9 @@ test("OAuth callback credentials are request-local and issued only on the fixed 
         const response = responses[index];
         const jwt = response.cookies.get(applicationCookieName()).value;
         assert.equal(JSON.parse(Buffer.from(jwt.split(".")[1], "base64url")).label, name);
-        assert.equal(response.headers.get("location"), app + "/api/auth/complete");
+        assert.equal(response.headers.get("location"), app + "/api/auth/complete?attempt=" + transitionId);
         assert.match(response.headers.get("set-cookie"), /next-auth.session-token/);
+        assert.equal(response.cookies.get("chatspark-oauth-dev").maxAge, 0);
     }
     for (const response of responses.slice(2)) {
         assert.ok(!response.headers.get("set-cookie")?.includes(applicationCookieName()));
@@ -204,24 +219,26 @@ test("OAuth callback credentials are request-local and issued only on the fixed 
 });
 
 test("protected verification distinguishes onboarding, invalid sessions and outages", async t => {
+    const probe = () => verifyRoute(new Request(app + "/api/auth/identity", { headers: { "X-ChatSpark-Request": "1" } }));
+    assert.equal((await verifyRoute(new Request(app + "/api/auth/identity"))).status, 403);
     let backendResponse;
     t.mock.method(globalThis, "fetch", async () => backendResponse);
     identityCookie = undefined;
-    await assert.rejects(guardApplicationRoute(false), /\/sign-in/);
+    assert.equal((await probe()).status, 401);
     identityCookie = token("verified");
-    backendResponse = Response.json({ id: accountId, isOnboarded: false });
-    await assert.rejects(guardApplicationRoute(false), /\/onboarding/);
-    backendResponse = Response.json({ id: accountId, isOnboarded: true });
-    assert.equal(await guardApplicationRoute(false), accountId);
-    backendResponse = new Response(null, { status: 401 });
+    backendResponse = Response.json({ issuance, transitionId, id: accountId, isOnboarded: false });
+    assert.equal((await (await probe()).json()).isOnboarded, false);
+    backendResponse = Response.json({ issuance, transitionId, id: accountId, isOnboarded: true });
+    assert.equal((await verifyApplicationIdentity()).accountId, accountId);
+    backendResponse = Response.json({ code: "AUTH_MISSING" }, { status: 401 });
     assert.deepEqual(await verifyApplicationIdentity(), { kind: "unauthenticated" });
     backendResponse = new Response(null, { status: 503 });
-    assert.equal(await guardApplicationRoute(false), false);
+    assert.equal((await probe()).status, 503);
 });
 
 test("each socket authentication callback fetches a fresh ticket", async t => {
-    const { acceptVerifiedAccount } = await import("../lib/session.ts");
-    acceptVerifiedAccount(accountId);
+    const { sessionStore } = await import("../lib/session.ts");
+    sessionStore.setState({ status: "active", accountId, issuance, controller: new AbortController() });
     let count = 0;
     t.mock.method(api, "post", async url => {
         assert.equal(url, "/auth/socket-ticket");
@@ -270,9 +287,9 @@ test("the gateway uses the Vercel ingress address and fails closed when it is mi
 });
 
 test("a ticket response after logout cannot invoke Socket.IO authentication", async t => {
-    const { sessionStore, acceptVerifiedAccount, terminateSession } = await import("../lib/session.ts");
+    const { sessionStore, terminateSession } = await import("../lib/session.ts");
     sessionStore.setState(sessionStore.getInitialState(), true);
-    acceptVerifiedAccount(accountId);
+    sessionStore.setState({ status: "active", accountId, issuance, controller: new AbortController() });
     let complete;
     t.mock.method(api, "post", () => new Promise(resolve => { complete = resolve; }));
     let delivered = false;

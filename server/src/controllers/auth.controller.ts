@@ -1,3 +1,4 @@
+import { requireTransitionId } from "../utils/accountToken.js";
 import { AppError } from "../utils/AppError.js";
 import { toAccountDto } from "../utils/userDto.js";
 import * as authServices from "../services/auth.service.js";
@@ -10,7 +11,7 @@ export const register = async (req: Request, res: Response) => {
         const { user, token } = await authServices.registerUser(
             email,
             password,
-            name
+            name, requireTransitionId(req.body.transitionId)
         );
 
         res.status(201).json({ user: toAccountDto(user), token });
@@ -25,7 +26,7 @@ export const login = async (req: Request, res: Response) => {
     try {
         const { email, password } = req.body;
 
-        const { user, token } = await authServices.loginUser(email, password);
+        const { user, token } = await authServices.loginUser(email, password, requireTransitionId(req.body.transitionId));
 
         res.status(200).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {

@@ -74,9 +74,13 @@ Next.js sets the host-only application cookie and sends the JWT to Render server
 
 ### Session generation and credential transitions
 
-Session generations are in memory for one document. A protected server result can activate the initial generation only. Account mismatch locks it. Credentials and OAuth transitions use a fresh document for activation after backend verification. A page hidden during document navigation invalidates its existing generation, including a document later restored from browser history. Failed or ambiguous logout stays locked and requires explicit verification.
+Session generations remain document-scoped. The browser persists only opaque transition and denial references, operation and outcome. A successful explicit login, registration or provider return can restore eligibility. A retained cookie alone cannot. Each receiving tab verifies independently. Private access fails closed on missing eligibility, malformed storage or unavailable Web Locks. Clearing site storage requires a new explicit sign-in. For corrupt records, restore browser storage access and clear the affected site's ChatSpark session records in localStorage before explicitly signing in again.
 
-Cookie-changing operations serialize within one document and remain outside session-scoped cancellation. A timeout cannot prove whether the server mutated state or the browser applied a cookie. Multi-tab and independently racing document requests are outside this boundary. No general token revocation is introduced.
+Only the initiator contacts the logout or deletion endpoint. A separate denial can interrupt eligibility while another tab holds the credential-operation lock. Short state-update locks serialize positive commits and scoped cleanup. Busy credential operations are never queued for later execution. Storage failure locks the current document and attempts to notify peers. If both denial and invalidation fail, restart persistence cannot be guaranteed.
+
+Web Locks release on context destruction. OAuth crosses navigation using a pending durable operation, a tab-local return reference and a 15-minute HttpOnly provider/state/transition binding signed with the NextAuth secret. NextAuth verifies state and PKCE. A returning document must independently verify the credential. A crash, abandoned provider flow or timeout requires explicit recovery. Browser cookie writes already in flight can still arrive out of order. The browser may lose its newer cookie or have to sign in again.
+
+Any future private persistence must observe this termination before opening account storage, processing queues or writing data. It will need transactional generation fencing and durable interrupted-cleanup handling. Aborting an HTTP request or rejecting a stale callback cannot undo a committed server mutation or IndexedDB transaction.
 
 ### Presence and read-receipt privacy reciprocity
 

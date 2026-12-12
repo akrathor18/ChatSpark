@@ -206,3 +206,4 @@
         }
         .delay-150 { animation-delay: 0.15s; }
         .delay-300 { animation-delay: 0.3s; }
+html:not([data-private-visible]) [data-private-root] { display: none !important; }

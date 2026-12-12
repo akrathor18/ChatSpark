@@ -1,8 +1,8 @@
-import { getApiErrorMessage, normalizeApiError } from "@/api/api-error";
 import { create } from "zustand";
 import * as authService from "@/services/auth.service";
-import { beginCredentialTransition, registerPrivateReset } from "@/lib/session";
-import { signOut } from "next-auth/react";
+import { registerPrivateReset, sessionStore } from "@/lib/session";
+import { credentialOperation } from "@/lib/browser-session";
+import { clearProviderSession } from "@/lib/provider-session";
 
 interface AuthState {
     isLoading: boolean;
@@ -13,32 +13,23 @@ interface AuthState {
 }
 
 export const useAuthStore = create<AuthState>((set) => {
-    async function changeCredentials(operation: (accountId?: string) => Promise<unknown>, signOutSession = false) {
-        const transition = beginCredentialTransition();
-        if (!transition) return false;
+    async function change(operation: () => Promise<boolean>) {
+        if (sessionStore.getState().transition) return false;
+        const pending = operation();
         set({ isLoading: true, error: null });
-        try {
-            await operation(transition.accountId);
-            if (signOutSession) await signOut({ redirect: false }).catch(() => undefined);
-            transition.finish();
-            set({ isLoading: false, error: null });
-            return true;
-        } catch (error) {
-            const failure = normalizeApiError(error);
-            const message = getApiErrorMessage(failure);
-            const ambiguous = signOutSession || !failure.status || failure.status >= 500;
-            transition.finish(signOutSession ? "Sign-out could not be confirmed. Verify your session before continuing." : message, ambiguous);
-            set({ isLoading: false, error: message });
-            return false;
-        }
+        const result = await pending;
+        set({ isLoading: false, error: result ? null : sessionStore.getState().notice });
+        return result;
     }
-
     return {
-        isLoading: false,
-        error: null,
-        login: (email, password) => changeCredentials(() => authService.login(email, password)),
-        register: (name, email, password) => changeCredentials(() => authService.register(name, email, password)),
-        logout: () => changeCredentials(accountId => authService.logout(accountId), true),
+        isLoading: false, error: null,
+        login: (email, password) => change(() => credentialOperation("login", id => authService.login(email, password, id))),
+        register: (name, email, password) => change(() => credentialOperation("register", id => authService.register(name, email, password, id))),
+        logout: () => change(() => credentialOperation("logout", async (id, scope) => {
+            if (!scope) throw Error("Sign in required.");
+            await authService.logout(scope.accountId, scope.issuance);
+            await clearProviderSession(id);
+        })),
     };
 });
 

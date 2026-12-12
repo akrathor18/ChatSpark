@@ -68,3 +68,5 @@ The client hook listens for:
 Malformed or unauthorized read and typing requests are ignored. Existing failure events report join, send, and unsend denials without exposing conversation or message existence. Socket membership is verified for each sensitive request. Conversation broadcasts also filter the candidate sockets by database membership, so a socket left in a room after revocation does not receive subsequent events once that revocation is visible to the membership query.
 
 Membership checks and the subsequent writes or broadcasts are separate operations. A revocation concurrent with an in-flight operation can race with its membership snapshot.
+
+When a cooperating tab observes local termination it disposes its own socket. Normal logout does not revoke issued JWTs or unredeemed tickets. A copied ticket may be redeemed within its remaining 30-second maximum window and that socket may survive until the original credential expires. Targeted invalidation requires a separate pre-production decision.

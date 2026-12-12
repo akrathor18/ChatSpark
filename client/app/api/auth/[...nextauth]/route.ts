@@ -1,3 +1,5 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { uuid } from "@/lib/transition-id";
 import NextAuth, { type NextAuthOptions } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import GitHubProvider from "next-auth/providers/github";
@@ -7,16 +9,45 @@ import { exchangeOAuthIdentity } from "./oauth-exchange";
 
 type Context = { params: Promise<{ nextauth: string[] }> };
 
+const bindingCookie = process.env.NODE_ENV === "production" ? "__Host-chatspark-oauth" : "chatspark-oauth-dev";
+
+function mac(provider: string, state: string, data: string) {
+    const secret = process.env.NEXTAUTH_SECRET;
+    if (!secret) throw Error("OAuth configuration unavailable");
+    return createHmac("sha256", secret).update(JSON.stringify([provider, state, data])).digest("base64url");
+}
+
+function callbackAttempt(request: NextRequest, provider: string) {
+    const state = request.nextUrl.searchParams.get("state");
+    const parts = request.cookies.get(bindingCookie)?.value.split(".");
+    if (!state || state.length > 512 || !parts || parts.length !== 3) return null;
+    const [id, expires, signature] = parts;
+    if (!uuid(id) || !/^\d{13}$/.test(expires) || Number(expires) <= Date.now() ||
+        !/^[A-Za-z0-9_-]{43}$/.test(signature)) return null;
+    return timingSafeEqual(Buffer.from(signature), Buffer.from(mac(provider, state, id + "." + expires))) ? id : null;
+}
+
 async function handler(request: NextRequest, context: Context) {
     const [action, provider] = (await context.params).nextauth;
     const isOAuthCallback = action === "callback" && (provider === "google" || provider === "github");
+    const initiating = action === "signin" && request.method === "POST" && (provider === "google" || provider === "github");
+    const attempt = initiating ? (await request.clone().formData()).get("transitionId") :
+        isOAuthCallback ? callbackAttempt(request, provider) : null;
+    const failure = () => {
+        const response = NextResponse.redirect(new URL("/sign-in?error=OAuthSignIn", frontendOrigin()), { headers: noStoreHeaders });
+        if (isOAuthCallback) response.cookies.set(bindingCookie, "", {
+            httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 0,
+        });
+        return response;
+    };
+    if ((initiating || isOAuthCallback) && !uuid(attempt)) return failure();
     let exchangeToken: string | undefined;
     let completedToken: string | undefined;
 
     const options: NextAuthOptions = {
         providers: [
-            GoogleProvider({ clientId: process.env.GOOGLE_ID!, clientSecret: process.env.GOOGLE_SECRET! }),
-            GitHubProvider({ clientId: process.env.GITHUB_ID!, clientSecret: process.env.GITHUB_SECRET! }),
+            GoogleProvider({ checks: ["state", "pkce"], clientId: process.env.GOOGLE_ID!, clientSecret: process.env.GOOGLE_SECRET! }),
+            GitHubProvider({ checks: ["state", "pkce"], clientId: process.env.GITHUB_ID!, clientSecret: process.env.GITHUB_SECRET! }),
         ],
         logger: {
             error(code) { console.error("NextAuth error", { code }); },
@@ -25,9 +56,9 @@ async function handler(request: NextRequest, context: Context) {
         },
         callbacks: {
             async signIn({ user, account, profile }) {
-                if (!isOAuthCallback || !account || account.provider !== provider) return false;
+                if (!isOAuthCallback || !uuid(attempt) || !account || account.provider !== provider) return false;
                 try {
-                    exchangeToken = await exchangeOAuthIdentity(account, profile, user, clientAddress(request.headers));
+                    exchangeToken = await exchangeOAuthIdentity(account, profile, user, clientAddress(request.headers), attempt);
                     return true;
                 } catch {
                     console.warn("OAuth sign-in could not be completed");
@@ -46,12 +77,32 @@ async function handler(request: NextRequest, context: Context) {
     const response: Response = await NextAuth(options)(request, context);
     const handoff = new NextResponse(response.body, { status: response.status, headers: response.headers });
     for (const [name, value] of Object.entries(noStoreHeaders)) handoff.headers.set(name, value);
+    if (isOAuthCallback) handoff.cookies.set(bindingCookie, "", {
+        httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 0,
+    });
+    if (initiating && uuid(attempt)) {
+        const location = response.headers.get("location") ?? (await handoff.clone().json()).url;
+        const authorization = new URL(location, frontendOrigin());
+        const providerOrigin = provider === "google" ? "https://accounts.google.com" : "https://github.com";
+        if (authorization.origin !== providerOrigin) return failure();
+        const state = authorization.searchParams.get("state");
+        if (!state || state.length > 512) return failure();
+        const data = attempt + "." + (Date.now() + 900000);
+        handoff.cookies.set(bindingCookie, data + "." + mac(provider, state, data), {
+            httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 900,
+        });
+    }
     if (!completedToken || response.status < 300 || response.status >= 400 ||
         response.headers.get("location") !== new URL("/api/auth/complete", frontendOrigin()).href) {
         return handoff;
     }
 
     try {
+        if (!uuid(attempt)) return failure();
+        const destination = new URL("/api/auth/complete", frontendOrigin());
+        destination.searchParams.set("attempt", attempt);
+        handoff.headers.set("Location", destination.href);
+        handoff.headers.set("Referrer-Policy", "no-referrer");
         setApplicationCookie(handoff, completedToken);
         return handoff;
     } catch {

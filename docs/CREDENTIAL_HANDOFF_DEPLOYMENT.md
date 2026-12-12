@@ -25,10 +25,19 @@ The application continues to allow a 5 MiB avatar. The gateway streams multipart
 
 ## Behavior and performance
 
-- REST adds a Vercel Function invocation and an upstream network hop. Protected server renders verify `/users/me` with request-scoped deduplication; the separate OAuth completion and destination navigation can each verify identity. Measure both hops, authenticated page latency, message-history and conversation fetches, and function usage in preview before rollout. No production latency measurements were taken.
+- REST adds a Vercel Function invocation and an upstream network hop. Protected shells incur a browser round trip through the no-store identity endpoint to verify `/users/me`. Returning from OAuth and loading its destination can each verify identity. Measure both hops, authenticated page latency, message-history and conversation fetches, and function usage in preview before rollout. No production latency measurements were taken.
 - Gateway requests carry a server-asserted IP after Vercel ingress validation. Render only uses it after verifying the appropriate gateway or OAuth secret. IP limits use IPv6 subnet handling, and ticket issuance is capped per verified account. Rate counters remain process-local and reset on restart or across instances.
 - Socket.IO connects directly to Render over polling or WebSocket. Each new namespace connection adds a ticket request, MongoDB insertion, and atomic redemption. The ticket is valid for at most 30 seconds, capped by the session lifetime, and TTL deletion is asynchronous. The original verified session deadline is stored separately and enforced for established sockets. Older tickets without that deadline must be replaced by fresh issuance.
-- The application cookie is cleared on confirmed logout or successful deletion. Failed gateway requests do not confirm cookie clearance. NextAuth sign-out remains separate. The client locks and resets private state before logout. Offline markers, cross-tab coordination, and general revocation remain deferred.
+- The application cookie is cleared on confirmed logout or successful deletion. Failed gateway requests do not confirm cookie clearance. NextAuth sign-out remains separate. The client locks and resets private state before logout. Retained local denial survives refresh and browser restart. Connectivity restoration never retries logout. General JWT revocation remains deferred.
 - Pending tickets can outlive a normal logout for their remaining short lifetime, while deleted accounts fail the existence check. The current socket adapter retains its multi-instance and concurrent deletion limitations.
 
 Phase 2C.3 changes the private request contract. Deploy the gateway and Render together or expect old clients to reload and reauthenticate.
+
+
+## Cross-tab isolation cutover and verification
+
+Deploy gateway, browser and Express changes together. Existing credentials lack the new signed issuance and transition claims and require fresh sign-in. There is no database migration. The existing NextAuth secret must be available for the short-lived OAuth correlation cookie. Keep its value out of logs and browser code.
+
+Run the existing client and server Node suites. From `client/`, run `node test/protected-shell.integration.mjs` after a production build. With `CHROME_PATH` pointing to an installed Chromium executable, run `node test/browser-session.integration.mjs` for a disposable, loopback-only two-window and retained-profile test. It runs the actual browser coordinator against fixture identity responses. Its temporary browser profile is separate from the user's profile.
+
+Before production, verify credentials and both real providers with disposable accounts, actual MongoDB and Socket.IO, multiple browsers, background suspension and genuine bfcache restoration. Inspect the first restored frame and ensure an old account cannot issue private actions. Test delayed cookie set/clear for A-to-B and A-to-A transitions. A late clear can still cause loss of the newer login. Browser/OS previews already captured outside the app cannot be erased. Confirm the existing avatar upload gate separately.

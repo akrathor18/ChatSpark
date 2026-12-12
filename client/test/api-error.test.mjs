@@ -1,3 +1,4 @@
+import { setupBrowser } from "./session-fixture.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -39,14 +40,15 @@ const { useConversationStore } = await import("../features/chat/store/useConvers
 const { useMessageStore } = await import("../features/chat/store/useMessageStore.ts");
 const { useProfileStore } = await import("../features/profile/store/useProfileStore.ts");
 const { sendMessage } = await import("../features/chat/services/message.service.ts");
-const { acceptVerifiedAccount, captureSession, sessionStore, terminateSession, beginCredentialTransition } =
+const { captureSession, sessionStore, terminateSession } =
     await import("../lib/session.ts");
 const accountId = "123456789012345678901234";
 const activateFixture = () => {
     sessionStore.setState(sessionStore.getInitialState(), true);
-    acceptVerifiedAccount(accountId);
+    sessionStore.setState({ status: "active", accountId, issuance: crypto.randomUUID(), verifiedTransition: crypto.randomUUID(),
+        generation: 1, controller: new AbortController() });
 };
-beforeEach(activateFixture);
+beforeEach(() => { setupBrowser(); activateFixture(); });
 
 const defaultAdapter = api.defaults.adapter;
 
@@ -264,15 +266,11 @@ test("termination locks synchronously, aborts work and fences stale server activ
     useMessageStore.setState({ messages: { old: [{ id: "old" }] }, isLoading: true });
     let stateOnAbort;
     scope.signal.addEventListener("abort", () => { stateOnAbort = sessionStore.getState().status; });
-    const transition = beginCredentialTransition();
+    terminateSession();
     assert.equal(stateOnAbort, "locked");
-    assert.equal(transition.accountId, accountId);
     assert.deepEqual(useMessageStore.getState().messages, {});
     assert.equal(useMessageStore.getState().isLoading, false);
-    transition.finish("Sign-out unconfirmed", true);
-    acceptVerifiedAccount(accountId);
-    assert.equal(sessionStore.getState().status, "locked");
-    assert.equal(beginCredentialTransition(), null);
+    assert.equal(captureSession(), null);
 });
 
 test("an old private request cannot apply its late 401 to a replacement generation", async () => {
@@ -325,6 +323,7 @@ test("old optimistic rollback and loading completion cannot repopulate cleared s
 
 test("logout locks before I/O and a network failure leaves recovery explicit", async () => {
     useProfileStore.setState({ user: { _id: accountId } });
+    setupBrowser(sessionStore.getState().verifiedTransition);
     let calls = 0;
     api.defaults.adapter = async config => {
         calls++;
@@ -336,6 +335,137 @@ test("logout locks before I/O and a network failure leaves recovery explicit", a
     assert.equal(await useAuthStore.getState().logout(), false);
     assert.equal(calls, 1);
     assert.equal(sessionStore.getState().ambiguous, true);
-    assert.match(sessionStore.getState().notice, /could not be confirmed/);
+    assert.match(sessionStore.getState().notice, /unconfirmed/);
     assert.equal(useAuthStore.getState().isLoading, false);
+});
+
+const { mountCoordination, credentialOperation, finishOAuth, reconcile } = await import("../lib/browser-session.ts");
+const { eligible, publishDenial, writeRecord, readHead, namespace } = await import("../lib/transition-record.ts");
+
+test("malformed notifications are ignored and stale or duplicate notifications read current eligibility", async t => {
+    const id = crypto.randomUUID();
+    setupBrowser(id);
+    sessionStore.setState(sessionStore.getInitialState(), true);
+    let channel;
+    let closed = false;
+    const original = globalThis.BroadcastChannel;
+    globalThis.BroadcastChannel = class {
+        constructor() {
+            channel = {
+                onmessage: null,
+                close() { closed = true; },
+                postMessage() { assert.fail("Receiving must never rebroadcast"); },
+            };
+            return channel;
+        }
+    };
+    t.after(() => { globalThis.BroadcastChannel = original; });
+    const read = t.mock.method(globalThis, "fetch", async () => Response.json({
+        accountId, isOnboarded: true, issuance: crypto.randomUUID(), transitionId: id,
+    }));
+    const stop = mountCoordination();
+    await new Promise(resolve => setImmediate(resolve));
+    const scope = captureSession();
+    assert.ok(scope);
+    const old = { v: 1, kind: "changed", transitionId: crypto.randomUUID() };
+    channel.onmessage({ data: JSON.stringify(old) });
+    channel.onmessage({ data: JSON.stringify(old) });
+    assert.equal(captureSession().signal, scope.signal);
+    publishDenial(crypto.randomUUID(), id);
+    for (const data of [null, { ...old, v: 2 }, { ...old, extra: true }, { ...old, transitionId: "x".repeat(1000) }]) {
+        channel.onmessage({ data: JSON.stringify(data) });
+        assert.equal(scope.signal.aborted, false);
+    }
+    channel.onmessage({ data: JSON.stringify(old) });
+    assert.equal(scope.signal.aborted, true);
+    assert.equal(read.mock.callCount(), 1);
+    stop();
+    assert.equal(closed, true);
+});
+
+test("a denial arriving during explicit verification survives the older completion", async t => {
+    const values = setupBrowser();
+    values.set("theme", "dark");
+    let finish, attempt;
+    t.mock.method(globalThis, "fetch", () => new Promise(resolve => { finish = resolve; }));
+    const login = credentialOperation("login", async id => { attempt = id; return { user: { _id: accountId } }; });
+    await new Promise(resolve => setImmediate(resolve));
+    const newer = crypto.randomUUID();
+    publishDenial(newer, attempt);
+    finish(Response.json({ accountId, issuance: crypto.randomUUID(), transitionId: attempt, isOnboarded: true }));
+    assert.equal(await login, false);
+    assert.equal(eligible(), null);
+    assert.equal(values.get(namespace + "deny." + newer), attempt);
+    assert.equal(values.get("theme"), "dark");
+});
+
+test("a suspended document cannot submit stale deletion against a newer verified account", async () => {
+    const newer = crypto.randomUUID();
+    setupBrowser(newer);
+    let calls = 0;
+    assert.equal(await credentialOperation("delete", async () => { calls++; }), false);
+    assert.equal(calls, 0);
+    assert.equal(eligible().id, newer);
+});
+
+test("storage failures lock the document and prevent credential I/O", async t => {
+    const id = sessionStore.getState().verifiedTransition;
+    const values = setupBrowser(id);
+    t.mock.method(localStorage, "setItem", () => { throw Error("quota"); });
+    t.mock.method(localStorage, "removeItem", () => { throw Error("disabled"); });
+    let calls = 0;
+    assert.equal(await credentialOperation("logout", async () => { calls++; }), false);
+    assert.equal(calls, 0);
+    assert.equal(captureSession(), null);
+    assert.match(sessionStore.getState().notice, /could not save/);
+    assert.ok(values.get(namespace + "head"));
+});
+
+test("a busy credential lock publishes denial without queuing logout", async () => {
+    setupBrowser(sessionStore.getState().verifiedTransition);
+    navigator.locks.request = (name, options, fn) => {
+        if (name.endsWith(".state")) return options({});
+        assert.deepEqual(options, { ifAvailable: true });
+        return fn(null);
+    };
+    assert.equal(await credentialOperation("logout", () => assert.fail("unexpected logout")), false);
+    assert.equal(eligible(), null);
+});
+
+test("OAuth completion requires the pending provider attempt and matching verified credential", async t => {
+    setupBrowser();
+    const id = crypto.randomUUID();
+    globalThis.sessionStorage = { getItem: () => id, removeItem() {} };
+    t.after(() => { delete globalThis.sessionStorage; });
+    const record = { v: 1, id, op: "github", phase: "pending" };
+    writeRecord(record);
+    publishDenial(id);
+    let transitionId = crypto.randomUUID();
+    const read = t.mock.method(globalThis, "fetch", async () => Response.json({
+        accountId, issuance: crypto.randomUUID(), transitionId, isOnboarded: true,
+    }));
+    assert.equal(await finishOAuth(id), false);
+    transitionId = id;
+    assert.equal(await finishOAuth(crypto.randomUUID()), false);
+    assert.equal(await finishOAuth(id), true);
+    assert.equal(eligible().id, id);
+    assert.equal(await finishOAuth(id), false);
+    assert.equal(read.mock.callCount(), 2);
+});
+
+test("missing, corrupted, and unsupported durable eligibility never requests private identity", async t => {
+    const values = setupBrowser();
+    const read = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected verification"));
+    const stop = mountCoordination();
+    try {
+        for (const raw of ["{", JSON.stringify({ v: 2 }), JSON.stringify({ v: 1, id: crypto.randomUUID(), op: "logout", phase: "eligible" })]) {
+            values.set(namespace + "head", raw);
+            assert.throws(readHead);
+            await reconcile();
+            assert.equal(captureSession(), null);
+        }
+        values.clear();
+        await reconcile();
+        assert.equal(read.mock.callCount(), 0);
+    } finally { stop(); }
 });

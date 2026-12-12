@@ -1,3 +1,4 @@
+import { requireTransitionId } from "../utils/accountToken.js";
 import { AppError } from "../utils/AppError.js";
 import { User } from "../models/user.model.js";
 import { generateToken } from "../utils/jwt.js";
@@ -6,7 +7,8 @@ import { sendResetEmail } from "../utils/mail.js";
 export const registerUser = async (
     email: string,
     password: string,
-    name: string
+    name: string,
+    transitionId: string
 ) => {
     const normalizedEmail = email.trim().toLowerCase();
     const existingUser = await findAccountByEmail(normalizedEmail);
@@ -23,12 +25,12 @@ export const registerUser = async (
         throw error;
     }
 
-    const token = generateToken(user._id.toString());
+    const token = generateToken(user._id.toString(), transitionId);
 
     return { user, token };
 };
 
-export const loginUser = async (email: string, password: string) => {
+export const loginUser = async (email: string, password: string, transitionId: string) => {
     const user = await findCredentialAccount(email);
 
     if (!user) {
@@ -41,7 +43,7 @@ export const loginUser = async (email: string, password: string) => {
         throw new AppError("Invalid email or password", 400);
     }
 
-    const token = generateToken(user._id.toString());
+    const token = generateToken(user._id.toString(), transitionId);
 
     return { user, token };
 };
@@ -84,6 +86,7 @@ function parseOAuthIdentity(value: unknown) {
 
 export const oauthLoginService = async (input: unknown) => {
     const { provider, providerAccountId, email, displayName, avatar } = parseOAuthIdentity(input);
+    const transitionId = requireTransitionId((input as Record<string, unknown>).transitionId);
     const binding = { provider, providerAccountId };
     let user = await User.findOne(binding);
 
@@ -93,7 +96,7 @@ export const oauthLoginService = async (input: unknown) => {
             // Another request may have completed enrollment after the first lookup.
             user = await User.findOne(binding);
             if (!user) throw conflict();
-            return { user, token: generateToken(user._id.toString()) };
+            return { user, token: generateToken(user._id.toString(), transitionId) };
         }
         await User.init();
         try {
@@ -111,7 +114,7 @@ export const oauthLoginService = async (input: unknown) => {
         }
     }
 
-    return { user, token: generateToken(user._id.toString()) };
+    return { user, token: generateToken(user._id.toString(), transitionId) };
 };
 
 export const forgotPasswordService = async (email: string) => {

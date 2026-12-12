@@ -1,7 +1,6 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
-import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -35,7 +34,6 @@ export default function OnboardingPage() {
     uploadProfilePic,
     isUploadingAvatar,
   } = useProfile()
-  const router = useRouter()
   const [username, setUsername] = useState("")
   const [userBio, setUserBio] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -62,7 +60,7 @@ export default function OnboardingPage() {
   //     if (!user) {
   //       router.push("/sign-in")
   //     } else if (user.username) {
-  //       router.push("/chat")
+  //       window.location.replace("/chat")
   //     }
   //   }
   // }, [user, isLoading, router])
@@ -211,7 +209,7 @@ export default function OnboardingPage() {
       // Update username
       const success = await updateUsername(username)
       if (success && isCurrentSession(scope)) {
-        router.push("/chat")
+        window.location.replace("/chat")
       }
     } catch (error) {
       if (isCurrentSession(scope)) console.error("Failed to complete onboarding:", error)

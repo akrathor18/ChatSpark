@@ -1,24 +1,24 @@
-﻿"use client";
+"use client";
 
+import Link from "next/link";
 import { useEffect, type ReactNode } from "react";
 import { useStore } from "zustand";
-import { acceptVerifiedAccount, reportVerificationUnavailable, sessionStore } from "./session";
+import { mountCoordination, reconcile } from "./browser-session";
+import { sessionStore } from "./session";
 
-export function SessionBoundary({ accountId, children }: { accountId?: string; children?: ReactNode }) {
-    const { status, accountId: activeAccount, generation, transition, notice } = useStore(sessionStore);
+export function SessionLifecycle() {
+    useEffect(mountCoordination, []);
+    return null;
+}
+
+export function SessionBoundary({ onboarding = false, children }: { onboarding?: boolean; children: ReactNode }) {
+    const { status, generation, onboarded, notice } = useStore(sessionStore);
+    const redirect = status === "active" && onboarding === onboarded;
     useEffect(() => {
-        if (accountId) acceptVerifiedAccount(accountId);
-        else reportVerificationUnavailable();
-    }, [accountId]);
-
-    if (status === "active" && accountId === activeAccount) {
-        return <div key={generation} className="contents">{children}</div>;
-    }
-    if (transition || (generation === 0 && accountId)) return <p role="status">Verifying session…</p>;
-    return (
-        <div>
-            <p role="status">{notice ?? (status === "unavailable" ? "Authentication is temporarily unavailable." : "Your session is locked.")}</p>
-            <button type="button" onClick={() => window.location.reload()}>Verify session</button>
-        </div>
-    );
+        if (redirect) window.location.replace(onboarded ? "/chat" : "/onboarding");
+    }, [redirect, onboarded]);
+    if (status === "active" && !redirect) return <div data-private-root key={generation} className="contents">{children}</div>;
+    return <div><p role="status">{notice ?? "Verifying session…"}</p>
+        {status === "unavailable" && <button onClick={() => void reconcile(true)}>Retry verification</button>}
+        {status === "locked" && <Link href="/sign-in">Sign in</Link>}</div>;
 }

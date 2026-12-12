@@ -1,5 +1,6 @@
-import { signOut } from "next-auth/react";
-import { captureSession, isCurrentSession, registerPrivateReset, beginCredentialTransition } from "@/lib/session";
+import { credentialOperation } from "@/lib/browser-session";
+import { clearProviderSession } from "@/lib/provider-session";
+import { captureSession, isCurrentSession, registerPrivateReset } from "@/lib/session";
 import { getApiErrorMessage, isApiError } from "@/api/api-error";
 import { create } from "zustand";
 import * as profileService from "../services/profile.service";
@@ -276,23 +277,11 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         }
     },
 
-    deleteAccount: async () => {
-        const transition = beginCredentialTransition();
-        if (!transition) return false;
-        if (!transition.accountId) {
-            transition.finish("Sign in before deleting your account.");
-            return false;
-        }
-        try {
-            await profileService.deleteAccount(transition.accountId);
-            await signOut({ redirect: false }).catch(() => undefined);
-            transition.finish();
-            return true;
-        } catch {
-            transition.finish("Account deletion could not be confirmed. Verify your session before continuing.", true);
-            return false;
-        }
-    },
+    deleteAccount: () => credentialOperation("delete", async (id, scope) => {
+        if (!scope) throw Error("Sign in required.");
+        await profileService.deleteAccount(scope.accountId, scope.issuance);
+        await clearProviderSession(id);
+    }),
 }));
 
 

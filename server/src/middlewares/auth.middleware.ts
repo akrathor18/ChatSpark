@@ -15,7 +15,11 @@ const authenticate = (requireExpectedAccount: boolean): RequestHandler => async 
             if (expected.toLowerCase() !== session.id) {
                 throw new AppError("The active account changed", 409, "ACCOUNT_MISMATCH");
             }
+            if (req.get("X-ChatSpark-Expected-Issuance") !== session.issuance) {
+                throw new AppError("The credential session changed", 409, "ISSUANCE_MISMATCH");
+            }
         }
+        res.locals.sessionIdentity = { issuance: session.issuance, transitionId: session.transitionId };
         Object.assign(req, { user: { id: session.id }, sessionExpiresAt: session.expiresAt });
     } catch (error) {
         if (error instanceof AppError) {

@@ -254,8 +254,7 @@ export const getMeController = async (req: Request, res: Response) => {
     try {
         const userId = (req as any).user.id; 
         const data = await userService.getMe(userId);
-
-        res.json(data);
+        res.json({ ...data, ...res.locals.sessionIdentity });
     } catch (error) {
         res.status(400).json({ message: error instanceof AppError ? error.message : "Request could not be completed" });
     }

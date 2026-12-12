@@ -1,11 +1,13 @@
-﻿import axios from "axios";
+﻿import { endCurrentSession } from "@/lib/browser-session";
+import axios from "axios";
 import { ApiError, normalizeApiError } from "./api-error";
-import { captureSession, isCurrentSession, terminateSession, type SessionScope } from "@/lib/session";
+import { captureSession, isCurrentSession, type SessionScope } from "@/lib/session";
 
 declare module "axios" {
     interface AxiosRequestConfig {
         sessionScope?: SessionScope;
         credentialAccount?: string;
+        credentialIssuance?: string;
     }
 }
 
@@ -13,7 +15,7 @@ const instance = axios.create({ baseURL: "/api/gateway", withCredentials: true, 
 const configPosition = new Map([["get", 1], ["delete", 1], ["head", 1], ["post", 2], ["put", 2], ["patch", 2]]);
 
 const cancelled = () => new ApiError({ kind: "cancelled", message: "Request cancelled", transient: false });
-const terminalCodes = new Set(["AUTH_MISSING", "AUTH_EXPIRED", "AUTH_INVALID", "AUTH_ACCOUNT_DELETED", "ACCOUNT_MISMATCH"]);
+const terminalCodes = new Set(["AUTH_MISSING", "AUTH_EXPIRED", "AUTH_INVALID", "AUTH_ACCOUNT_DELETED", "ACCOUNT_MISMATCH", "ISSUANCE_MISMATCH"]);
 
 instance.interceptors.request.use(config => {
     if (config.method && !["get", "head", "options"].includes(config.method.toLowerCase())) {
@@ -22,6 +24,8 @@ instance.interceptors.request.use(config => {
     const scope = config.sessionScope;
     if (scope && !isCurrentSession(scope)) throw cancelled();
     const expected = scope?.accountId ?? config.credentialAccount;
+    const issuance = scope?.issuance ?? config.credentialIssuance;
+    if (issuance) config.headers.set("X-ChatSpark-Expected-Issuance", issuance);
     if (expected) config.headers.set("X-ChatSpark-Expected-Account", expected);
     if (scope) config.signal = config.signal
         ? AbortSignal.any([scope.signal, config.signal as AbortSignal]) : scope.signal;
@@ -38,7 +42,7 @@ instance.interceptors.response.use(
         if (scope && !isCurrentSession(scope)) throw cancelled();
         const failure = normalizeApiError(error);
         if (scope && failure.backendCode && terminalCodes.has(failure.backendCode)) {
-            terminateSession("Your session ended. Sign in again to continue.");
+            endCurrentSession("Your session ended. Sign in again to continue.");
             throw cancelled();
         }
         throw failure;

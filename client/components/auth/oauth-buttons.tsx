@@ -1,23 +1,20 @@
 "use client";
 import { Button } from "@/components/ui/button"
-import { signIn } from "next-auth/react";
+import { useAuthStore } from "@/store/useAuthStore";
+import { credentialOperation } from "@/lib/browser-session";
+import { startProvider } from "@/lib/provider-session";
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
-import { beginCredentialTransition, sessionStore } from "@/lib/session";
+import { sessionStore } from "@/lib/session";
 import { Github } from "lucide-react"
 
 async function handleOAuth(provider: "google" | "github") {
-  const transition = beginCredentialTransition();
-  if (!transition) return;
-  try {
-    await signIn(provider, { callbackUrl: "/api/auth/complete" });
-  } catch {
-    transition.finish("Social sign-in could not be confirmed.", true);
-  }
+  await credentialOperation(provider, id => startProvider(provider, id));
 }
 
 export default function OAuthButtons() {
-  const { transition, ambiguous, notice } = useStore(sessionStore);
+  const authError = useAuthStore(state => state.error);
+  const { transition, notice } = useStore(sessionStore);
   const [oauthFailed, setOAuthFailed] = useState(false);
 
   useEffect(() => {
@@ -26,8 +23,8 @@ export default function OAuthButtons() {
 
   return (
   <div className="mb-6 flex flex-col gap-3">
-          {ambiguous && (
-            <p role="alert">{notice} <button type="button" onClick={() => window.location.assign("/chat")}>Verify session</button></p>
+          {notice && notice !== authError && (
+            <p role="alert">{notice}</p>
           )}
           {oauthFailed && (
             <p role="alert" className="text-sm text-destructive">
@@ -35,7 +32,7 @@ export default function OAuthButtons() {
             </p>
           )}
           <Button
-            disabled={transition || ambiguous}
+            disabled={transition}
             onClick={() => handleOAuth("google")}
             variant="outline"
             className="h-11 w-full gap-2 rounded-xl border-border bg-secondary/50 text-foreground transition-all duration-200 hover:bg-secondary hover:border-muted-foreground/30"
@@ -61,7 +58,7 @@ export default function OAuthButtons() {
             Continue with Google
           </Button>
           <Button
-            disabled={transition || ambiguous}
+            disabled={transition}
             onClick={() => handleOAuth("github")}
             variant="outline"
             className="h-11 w-full gap-2 rounded-xl border-border bg-secondary/50 text-foreground transition-all duration-200 hover:bg-secondary hover:border-muted-foreground/30"

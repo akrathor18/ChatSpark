@@ -1,8 +1,9 @@
 "use client";
 
+import { endCurrentSession } from "./browser-session";
 import { io, type Socket } from "socket.io-client";
 import { socketAuthentication } from "./socket-authentication";
-import { captureSession, isCurrentSession, setSocketDisposer, terminateSession, type SessionScope } from "./session";
+import { captureSession, isCurrentSession, setSocketDisposer, type SessionScope } from "./session";
 
 let owned: { socket: Socket; scope: SessionScope } | undefined;
 // https://chatspark-p2ik.onrender.com
@@ -15,7 +16,7 @@ export const getSocket = (scope = captureSession()) => {
         auth: callback => socketAuthentication(callback, scope),
     });
     socket.on("session_expired", () => {
-        if (isCurrentSession(scope)) terminateSession("Your session expired. Sign in again to continue.");
+        if (isCurrentSession(scope)) endCurrentSession("Your session expired. Sign in again to continue.");
     });
     owned = { socket, scope };
     setSocketDisposer(() => {

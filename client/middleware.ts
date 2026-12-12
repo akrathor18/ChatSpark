@@ -10,7 +10,11 @@ export function middleware(request: NextRequest) {
         response.headers.set("Cache-Control", "private, no-store");
         return response;
     }
-    return NextResponse.next();
+    const response = NextResponse.next();
+    response.headers.set("Cache-Control", "private, no-store, max-age=0");
+    response.headers.set("CDN-Cache-Control", "no-store");
+    response.headers.set("Vercel-CDN-Cache-Control", "no-store");
+    return response;
 }
 
 export const config = { matcher: ["/chat/:path*", "/profile/:path*", "/onboarding/:path*"] };

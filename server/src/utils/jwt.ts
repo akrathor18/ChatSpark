@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import jwt from 'jsonwebtoken';
 
 if (!process.env.JWT_SECRET) {
@@ -10,9 +11,9 @@ interface JwtUser {
     email: string;
 }
 
-export const generateToken = (id: string) => {
+export const generateToken = (id: string, transitionId: string) => {
     return jwt.sign(
-        { id },
+        { id, transitionId, jti: randomUUID() },
         process.env.JWT_SECRET as string,
         { expiresIn: "7d" }
     );
