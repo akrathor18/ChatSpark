@@ -43,6 +43,7 @@ app.get("/", (req, res) => {
   res.send("Hello ChatSpark!");
 });
 app.get("/api/health", (req, res) => {
+  res.set("Cache-Control", "no-store");
   res.status(200).json({ success: true, message: "API is healthy" });
 });
 

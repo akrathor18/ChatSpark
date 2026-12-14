@@ -70,3 +70,9 @@ Malformed or unauthorized read and typing requests are ignored. Existing failure
 Membership checks and the subsequent writes or broadcasts are separate operations. A revocation concurrent with an in-flight operation can race with its membership snapshot.
 
 When a cooperating tab observes local termination it disposes its own socket. Normal logout does not revoke issued JWTs or unredeemed tickets. A copied ticket may be redeemed within its remaining 30-second maximum window and that socket may survive until the original credential expires. Targeted invalidation requires a separate pre-production decision.
+
+### Phase 2D.1 reconnect
+
+A namespace attempt has a ten-second deadline after ticket issuance. The server exposes coarse handshake codes `TICKET_REJECTED` and `TEMPORARILY_UNAVAILABLE`. HTTP session verification remains authoritative. Three consecutive ticket rejections stop automatic attempts for the owner. Transport upgrades keep the same namespace connection and consume no additional ticket.
+
+The client emits personal registration and a presence request on each connection. A basic emit of the current selection preserves live routing while acknowledgments and active-room replacement are pending Phase 2D.3. Send, unsend, read, join, registration and presence events are guarded and never replayed from the namespace buffer. Typing and stop-typing use volatile delivery. A pending send without confirmation is marked delivery unknown at disconnect or after 15 seconds.

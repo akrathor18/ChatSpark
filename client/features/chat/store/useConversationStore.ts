@@ -33,6 +33,7 @@ interface ConversationState {
     resetOnlineUsers: () => void;
     setUserOnline: (userId: string, isOnline: boolean, lastSeen?: string) => void;
     setTyping: (conversationId: string, userId: string, isTyping: boolean) => void;
+    resetTyping: () => void;
     blockUser: (targetId: string) => Promise<void>;
     unblockUser: (targetId: string) => Promise<void>;
     fetchBlockedUsers: () => Promise<void>;

@@ -27,13 +27,13 @@ The frontend is a Next.js App Router application under `client/app/`.
 Shared concerns include:
 
 - `client/api/axios.ts` calls the same-origin Next.js gateway. Next verifies identity against Render through a dedicated no-store endpoint and holds the backend JWT in a server-set HttpOnly cookie. See [credential handoff deployment](CREDENTIAL_HANDOFF_DEPLOYMENT.md).
-- `client/lib/socket.ts`: singleton Socket.IO client configured with credentials.
+- `client/lib/socket.ts`: session-owned Socket.IO client using single-use tickets and a bounded reconnect scheduler.
 - `client/store/`: global auth and user stores.
 
 ### Chat message flow (observed)
 
-1. `useChatSocket` obtains the shared socket through `getSocket()`.
-2. On socket connect, it emits `register_user` (when a user ID is available) and `get_online_users`.
+1. `useChatSocket` obtains the socket owned by the current session generation through `getSocket()`.
+2. On socket connect, it emits `register_user` and `get_online_users`.
 3. When sending, the hook creates an optimistic message in the message store with a temporary ID and emits `send_message` with conversation ID, content, `tempId`, and optional reply target.
 4. The server persists the message through `createMessage`, fetches/populates reply data, decrypts the content for delivery, and emits `receive_message` to the conversation room and member user rooms.
 5. The client receives `receive_message` and updates message and conversation stores. The temporary ID is used for optimistic reconciliation.
@@ -129,3 +129,11 @@ Important: the supplied source contains more than one crypto implementation path
 - README structure/stack descriptions are not perfectly aligned with package manifests and actual source. Prefer code and manifests.
 - Run the frontend API error regression suite from `client/` with `node test/api-error.test.mjs` on Node.js 22.15 or later. It uses the existing TypeScript compiler and the built-in Node test runner.
 - Neither package manifest declares a test script. Run the conversation authorization regression tests from `server/` with `npm run build` followed by `node test/conversationAuthorization.test.mjs`. The tests use Node's built-in test runner and replace MongoDB collection I/O and socket transport with fixtures.
+
+### Phase 2D.1 connectivity
+
+- The vanilla connectivity store records browser hints, gateway and Render HTTP evidence, socket state and connection epoch, and recovery status independently. Validated upstream API responses and the dedicated health route inform HTTP reachability. A successful health probe confirms the Express route answered and makes no database-readiness or authentication claim.
+- `GET /api/gateway/health` uses the trusted Render API base, forwards no identity or cookies, and validates the existing database-free health response. Both hops disable caching. The upstream deadline is five seconds and the browser deadline is eight seconds.
+- The current visible session owns one reconnect attempt and one timer. Socket.IO Manager retries are disabled. Retry starts around one second, uses ±25% jitter capped at 30 seconds, and honors longer applicable Retry-After deadlines. Ordinary healthy use generates no periodic probes. A durable eligibility check gates every new attempt.
+- Connectivity is reset when private state is terminated. Hiding a tab keeps the existing lock and teardown behavior. Returning re-verifies identity before obtaining a new ticket. This preserves isolation and can add latency, ticket and database work, presence changes, and gaps in background notifications.
+- Socket connectivity and recovery are independent. Phase 2D.1 leaves recovery pending. Bounded canonical refresh and acknowledged room selection are later increments.

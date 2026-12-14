@@ -6,6 +6,7 @@ in this file.
 ## [Unreleased]
 
 ### Added
+- Track HTTP and socket reachability independently with a public, no-store health probe and session-owned socket reconnect backoff.
 - Project documentation for coding agents.
 - AGENTS.md with development guidelines.
 
@@ -13,6 +14,7 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Prevent Socket.IO from replaying chat events after a disconnect, preserve rejected drafts, and show unconfirmed sends as delivery unknown.
 - Debounce username availability checks and cancel superseded requests in profile and onboarding.
 
 ### Security

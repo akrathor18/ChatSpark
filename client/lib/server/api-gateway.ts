@@ -7,6 +7,7 @@ import {
 } from "./application-session";
 
 const routes: [RegExp, string[]][] = [
+    [/^health$/, ["GET"]],
     [/^auth\/(login|register|logout|forgot-password|socket-ticket)$/, ["POST"]],
     [/^auth\/reset-password\/[\w-]+$/, ["POST"]],
     [/^users\/(search|profile|check-username|blocked)$/, ["GET"]],
@@ -35,6 +36,28 @@ export async function handleGateway(request: NextRequest, segments: string[]) {
         segments.some(part => !/^[\w-]{1,256}$/.test(part))) return failure(404, "Route not found");
     const matches = routes.filter(([pattern]) => pattern.test(path));
     if (!matches.length) return failure(404, "Route not found");
+    if (path === "health") {
+        if (method !== "GET") return failure(405, "Method not allowed");
+        const timeout = AbortSignal.timeout(5000);
+        try {
+            const response = await fetch(new URL("health", trustedBackend()), {
+                cache: "no-store", credentials: "omit", redirect: "error",
+                signal: AbortSignal.any([request.signal, timeout]),
+            });
+            if ([429, 503, 504].includes(response.status)) {
+                const headers = new Headers(noStoreHeaders);
+                const retryAfter = response.headers.get("retry-after");
+                if (retryAfter) headers.set("Retry-After", retryAfter);
+                return NextResponse.json({ message: "Backend service unavailable" }, { status: response.status, headers });
+            }
+            if (response.status !== 200 || (await response.json()).success !== true) {
+                return failure(503, "Backend service unavailable");
+            }
+            return NextResponse.json({ reachable: true }, { headers: noStoreHeaders });
+        } catch {
+            return failure(timeout.aborted ? 504 : 503, "Backend service unavailable");
+        }
+    }
     if (!matches.some(([, methods]) => methods.includes(method === "HEAD" ? "GET" : method))) {
         return failure(405, "Method not allowed");
     }
@@ -79,6 +102,7 @@ export async function handleGateway(request: NextRequest, segments: string[]) {
         const upstream = await fetch(target, options);
         if (upstream.headers.has("X-ChatSpark-Proxy-Rejected")) return failure(503, "API gateway unavailable");
         const responseHeaders = new Headers(noStoreHeaders);
+        responseHeaders.set("X-ChatSpark-Upstream", "1");
         for (const [name, value] of upstream.headers) {
             if (name === "content-type" || name === "retry-after" ||
                 name.startsWith("ratelimit") || name.startsWith("x-ratelimit-")) {

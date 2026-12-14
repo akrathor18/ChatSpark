@@ -1,11 +1,17 @@
-﻿import api from "@/api/axios";
-import { captureSession, isCurrentSession, type SessionScope } from "./session";
+import api from "@/api/axios";
+import { ApiError } from "@/api/api-error";
+import { isCurrentSession, type SessionScope } from "./session";
 
-export function socketAuthentication(callback: (payload: { ticket?: string }) => void, scope: SessionScope | null = captureSession()) {
-    if (!scope || !isCurrentSession(scope)) return;
-    void api.post<unknown, { ticket: string }>("/auth/socket-ticket", undefined, { sessionScope: scope })
-        .then(
-            ({ ticket }) => { if (isCurrentSession(scope)) callback({ ticket }); },
-            () => { if (isCurrentSession(scope)) callback({}); },
-        );
+export async function requestSocketTicket(scope: SessionScope, signal: AbortSignal) {
+    if (!isCurrentSession(scope) || signal.aborted) {
+        throw new ApiError({ kind: "cancelled", message: "Socket attempt cancelled", transient: false });
+    }
+    const { ticket } = await api.post<unknown, { ticket: string }>("/auth/socket-ticket", undefined, {
+        sessionScope: scope, signal,
+    });
+    if (!isCurrentSession(scope) || signal.aborted) {
+        throw new ApiError({ kind: "cancelled", message: "Socket attempt cancelled", transient: false });
+    }
+    if (typeof ticket !== "string" || !ticket) throw new Error("Invalid socket ticket response");
+    return ticket;
 }

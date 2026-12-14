@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { EventEmitter } from "node:events";
+import { setupBrowser } from "./session-fixture.mjs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -10,6 +12,8 @@ const sourceRoot = new URL("../", import.meta.url);
 registerHooks({
     resolve(specifier, context, nextResolve) {
         if (specifier === "server-only") return nextResolve("data:text/javascript,export {}", context);
+        if (specifier === "socket.io-client") return nextResolve(
+            "data:text/javascript,export const io=(...args)=>globalThis.fixtureSocket(...args);", context);
         if (specifier === "next/server") return nextResolve("next/server.js", context);
         if (specifier === "next/headers") return nextResolve(
             "data:text/javascript,export const cookies=globalThis.fixtureCookies;export const headers=globalThis.fixtureHeaders;", context);
@@ -84,7 +88,7 @@ const { GET: verifyRoute } = await import("../app/api/auth/identity/route.ts");
 const { verifyApplicationIdentity } = await import("../lib/server/application-identity.ts");
 const { GET: oauthCallback } = await import("../app/api/auth/[...nextauth]/route.ts");
 const { default: api } = await import("../api/axios.ts");
-const { socketAuthentication } = await import("../lib/socket-authentication.ts");
+const { requestSocketTicket } = await import("../lib/socket-authentication.ts");
 
 function request(path, method = "GET", extra = {}) {
     return new NextRequest(app + "/api/gateway/" + path, {
@@ -236,16 +240,20 @@ test("protected verification distinguishes onboarding, invalid sessions and outa
     assert.equal((await probe()).status, 503);
 });
 
-test("each socket authentication callback fetches a fresh ticket", async t => {
-    const { sessionStore } = await import("../lib/session.ts");
+test("each socket attempt fetches a fresh ticket and preserves structured issuance failures", async t => {
+    const { captureSession, sessionStore } = await import("../lib/session.ts");
     sessionStore.setState({ status: "active", accountId, issuance, controller: new AbortController() });
     let count = 0;
-    t.mock.method(api, "post", async url => {
+    const post = t.mock.method(api, "post", async url => {
         assert.equal(url, "/auth/socket-ticket");
         return { ticket: "fixture-" + ++count };
     });
-    assert.deepEqual(await new Promise(resolve => socketAuthentication(resolve)), { ticket: "fixture-1" });
-    assert.deepEqual(await new Promise(resolve => socketAuthentication(resolve)), { ticket: "fixture-2" });
+    const scope = captureSession();
+    assert.equal(await requestSocketTicket(scope, scope.signal), "fixture-1");
+    assert.equal(await requestSocketTicket(scope, scope.signal), "fixture-2");
+    const limited = Object.assign(new Error("Rate limited"), { status: 429, retryAfterMs: 60_000 });
+    post.mock.mockImplementation(async () => { throw limited; });
+    await assert.rejects(requestSocketTicket(scope, scope.signal), error => error === limited);
 });
 
 test("multipart bodies stream to Render with the original boundary and 5 MiB file intact", async t => {
@@ -286,16 +294,208 @@ test("the gateway uses the Vercel ingress address and fails closed when it is mi
     assert.deepEqual(observed, ["192.0.2.1", "2001:db8::10"]);
 });
 
-test("a ticket response after logout cannot invoke Socket.IO authentication", async t => {
-    const { sessionStore, terminateSession } = await import("../lib/session.ts");
+test("a ticket response after logout cannot authorize a connection", async t => {
+    const { captureSession, sessionStore, terminateSession } = await import("../lib/session.ts");
     sessionStore.setState(sessionStore.getInitialState(), true);
     sessionStore.setState({ status: "active", accountId, issuance, controller: new AbortController() });
     let complete;
     t.mock.method(api, "post", () => new Promise(resolve => { complete = resolve; }));
-    let delivered = false;
-    socketAuthentication(() => { delivered = true; });
+    const scope = captureSession();
+    const pending = requestSocketTicket(scope, scope.signal);
     terminateSession();
     complete({ ticket: "discarded-fixture" });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(delivered, false);
+    await assert.rejects(pending, error => error.kind === "cancelled");
+});
+test("health only probes the trusted Render route and forwards no private identity", async t => {
+    let result = Response.json({ success: true });
+    const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+        assert.equal(String(url), backend + "/api/health");
+        assert.equal(options.credentials, "omit");
+        assert.equal(options.cache, "no-store");
+        assert.equal(options.headers, undefined);
+        assert.ok(options.signal instanceof AbortSignal);
+        return result;
+    });
+    const probe = () => handleGateway(request("health?ignored=1", "GET", { headers: {
+        Cookie: "chatspark-session-dev=fixture",
+        "X-ChatSpark-Expected-Issuance": "fixture",
+        "X-ChatSpark-Expected-Account": accountId,
+    } }), ["health"]);
+    const response = await probe();
+    assert.deepEqual(await response.json(), { reachable: true });
+    assert.match(response.headers.get("cache-control"), /no-store/);
+    assert.equal(response.headers.has("set-cookie"), false);
+    result = Response.json({ success: false });
+    assert.equal((await probe()).status, 503);
+    result = new Response(null, { status: 429, headers: { "Retry-After": "70" } });
+    assert.equal((await probe()).headers.get("Retry-After"), "70");
+    assert.equal((await handleGateway(request("health", "POST"), ["health"])).status, 405);
+    assert.equal(fetch.mock.callCount(), 3);
+});
+
+test("HTTP evidence stays independent from socket state and ignores stale generations", async () => {
+    const { connectivityStore, observeApiResponse } = await import("../lib/connectivity.ts");
+    const { captureSession, sessionStore, terminateSession } = await import("../lib/session.ts");
+    sessionStore.setState({ status: "active", accountId, issuance, controller: new AbortController() });
+    const scope = captureSession();
+    connectivityStore.setState({ socket: "disconnected" });
+    observeApiResponse(scope, 20, 403, true);
+    assert.equal(connectivityStore.getState().http, "reachable");
+    assert.equal(connectivityStore.getState().socket, "disconnected");
+    connectivityStore.setState({ socket: "connected" });
+    observeApiResponse(scope, 21, 504, false);
+    observeApiResponse(scope, 20, 200, true);
+    assert.equal(connectivityStore.getState().gateway, "reachable");
+    assert.equal(connectivityStore.getState().http, "unavailable");
+    assert.equal(connectivityStore.getState().socket, "connected");
+    terminateSession();
+    observeApiResponse(scope, 22, 200, true);
+    assert.equal(connectivityStore.getState().http, "unknown");
+});
+
+test("health deadlines are bounded and owner abort does not publish failure", async t => {
+    const { connectivityStore, probeBackend } = await import("../lib/connectivity.ts");
+    const { captureSession, sessionStore, terminateSession } = await import("../lib/session.ts");
+    sessionStore.setState({ status: "active", accountId, issuance, controller: new AbortController() });
+    t.after(() => terminateSession());
+    const scope = captureSession();
+    const deadlines = [];
+    const timeout = new AbortController();
+    t.mock.method(AbortSignal, "timeout", milliseconds => {
+        deadlines.push(milliseconds);
+        return timeout.signal;
+    });
+    t.mock.method(globalThis, "fetch", (_url, { signal }) => new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const owner = new AbortController();
+    const cancelled = probeBackend(scope, owner.signal);
+    owner.abort();
+    assert.equal((await cancelled).reachable, false);
+    assert.equal(connectivityStore.getState().httpObservedAt, 0);
+    const upstream = handleGateway(request("health"), ["health"]);
+    timeout.abort();
+    assert.equal((await upstream).status, 504);
+    assert.deepEqual(deadlines, [8000, 5000]);
+});
+
+test("retry coalesces wakes, honors Retry-After, and cancels the running attempt", async t => {
+    const { createReconnectScheduler, retryDelay } = await import("../lib/reconnect.ts");
+    assert.equal(retryDelay(1, 0), 750);
+    assert.equal(retryDelay(1, 1), 1250);
+    assert.equal(retryDelay(20, 1), 30_000);
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const controller = new AbortController();
+    let attempts = 0;
+    let signal;
+    let online = true;
+    const scheduler = createReconnectScheduler({
+        signal: controller.signal, eligible: () => online, waiting() {},
+        async attempt(current) {
+            signal = current;
+            if (++attempts === 1) throw Error("rate limited");
+            await new Promise(resolve => current.addEventListener("abort", resolve, { once: true }));
+        },
+        failed: () => ({ retry: true, retryAfterMs: 65_000 }),
+    });
+    scheduler.wake();
+    scheduler.wake();
+    await flush();
+    assert.equal(attempts, 1);
+    online = false;
+    scheduler.pause();
+    t.mock.timers.tick(64_999);
+    online = true;
+    scheduler.wake();
+    scheduler.wake();
+    assert.equal(attempts, 1);
+    t.mock.timers.tick(1);
+    assert.equal(attempts, 2);
+    controller.abort();
+    assert.equal(signal.aborted, true);
+    await flush();
+    t.mock.timers.tick(120_000);
+    assert.equal(attempts, 2);
+});
+
+test("socket owner coalesces startup, drops buffered writes and honors disconnect and durable denial", async t => {
+    const { startSocket, getSocket, emitSocket } = await import("../lib/socket.ts");
+    const { captureSession, sessionStore, terminateSession } = await import("../lib/session.ts");
+    const { publishDenial } = await import("../lib/transition-record.ts");
+    setupBrowser(transitionId);
+    let online = false;
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
+    t.after(() => { delete navigator.onLine; terminateSession(); });
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    t.mock.method(Math, "random", () => 0.5);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    sessionStore.setState({ status: "active", accountId, issuance, verifiedTransition: transitionId, controller: new AbortController() });
+    const post = t.mock.method(api, "post", async () => ({ ticket: "fresh-" + ++issued }));
+    let issued = 0;
+    let sockets = 0;
+    const tickets = [];
+    const sent = [];
+    let race = false;
+    let rejectTicket = false;
+    globalThis.fixtureSocket = (_url, options) => {
+        sockets++;
+        assert.equal(options.reconnection, false);
+        const socket = Object.assign(new EventEmitter(), {
+            connected: false, auth: {}, receiveBuffer: [], sendBuffer: [],
+            connect() {
+                tickets.push(this.auth.ticket);
+                this.connected = !rejectTicket;
+                queueMicrotask(() => {
+                    if (this.connected) EventEmitter.prototype.emit.call(this, "connect");
+                    else EventEmitter.prototype.emit.call(this, "connect_error",
+                        Object.assign(new Error("Unauthorized"), { data: { code: "TICKET_REJECTED" } }));
+                });
+            },
+            disconnect() {
+                if (!this.connected) return;
+                this.connected = false;
+                EventEmitter.prototype.emit.call(this, "disconnect", "io server disconnect");
+            },
+            emit(event, ...args) {
+                if (race || !this.connected) this.sendBuffer.push([event, ...args]);
+                else sent.push(event);
+            },
+        });
+        return socket;
+    };
+    const scope = captureSession();
+    const socket = getSocket(scope);
+    startSocket(socket);
+    startSocket(getSocket(scope));
+    assert.equal(post.mock.callCount(), 0);
+    online = true;
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    assert.equal(sockets, 1);
+    assert.deepEqual(tickets, ["fresh-1"]);
+    const payload = { conversationId: accountId, content: "fixture", tempId: "fixture" };
+    race = true;
+    assert.equal(emitSocket(socket, scope, "send_message", payload), false);
+    race = false;
+    assert.deepEqual(socket.sendBuffer, []);
+    socket.disconnect();
+    assert.equal(emitSocket(socket, scope, "send_message", payload), false);
+    t.mock.method(globalThis, "fetch", async () => Response.json({ reachable: true }));
+    rejectTicket = true;
+    t.mock.timers.tick(1000);
+    await flush();
+    assert.deepEqual(tickets, ["fresh-1", "fresh-2"]);
+    rejectTicket = false;
+    t.mock.timers.tick(2000);
+    await flush();
+    assert.deepEqual(tickets, ["fresh-1", "fresh-2", "fresh-3"]);
+    assert.deepEqual(sent, ["register_user", "get_online_users", "register_user", "get_online_users"]);
+    socket.disconnect();
+    publishDenial(crypto.randomUUID(), transitionId);
+    t.mock.timers.tick(120_000);
+    window.dispatchEvent(new Event("online"));
+    await flush();
+    assert.equal(issued, 3);
 });

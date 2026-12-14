@@ -2,12 +2,14 @@
 import axios from "axios";
 import { ApiError, normalizeApiError } from "./api-error";
 import { captureSession, isCurrentSession, type SessionScope } from "@/lib/session";
+import { observeApiResponse } from "@/lib/connectivity";
 
 declare module "axios" {
     interface AxiosRequestConfig {
         sessionScope?: SessionScope;
         credentialAccount?: string;
         credentialIssuance?: string;
+        connectivityStarted?: number;
     }
 }
 
@@ -23,6 +25,7 @@ instance.interceptors.request.use(config => {
     }
     const scope = config.sessionScope;
     if (scope && !isCurrentSession(scope)) throw cancelled();
+    if (scope) config.connectivityStarted = performance.now();
     const expected = scope?.accountId ?? config.credentialAccount;
     const issuance = scope?.issuance ?? config.credentialIssuance;
     if (issuance) config.headers.set("X-ChatSpark-Expected-Issuance", issuance);
@@ -35,12 +38,18 @@ instance.interceptors.request.use(config => {
 instance.interceptors.response.use(
     response => {
         if (response.config.sessionScope && !isCurrentSession(response.config.sessionScope)) throw cancelled();
+        observeApiResponse(response.config.sessionScope, response.config.connectivityStarted,
+            response.status, response.headers["x-chatspark-upstream"] === "1");
         return response.data;
     },
     (error: unknown) => {
         const scope = axios.isAxiosError(error) ? error.config?.sessionScope : undefined;
         if (scope && !isCurrentSession(scope)) throw cancelled();
         const failure = normalizeApiError(error);
+        if (failure.kind !== "cancelled" && axios.isAxiosError(error)) {
+            observeApiResponse(scope, error.config?.connectivityStarted, error.response?.status,
+                error.response?.headers["x-chatspark-upstream"] === "1");
+        }
         if (scope && failure.backendCode && terminalCodes.has(failure.backendCode)) {
             endCurrentSession("Your session ended. Sign in again to continue.");
             throw cancelled();

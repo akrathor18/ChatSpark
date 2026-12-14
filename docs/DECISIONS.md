@@ -20,7 +20,7 @@ This file records decisions or implementation patterns evidenced by the supplied
 
 ### Socket.IO for realtime updates
 
-**Observed:** Socket.IO is used for message delivery, read receipts, typing, presence, and selected conversation/user events. The client uses a singleton socket helper.
+**Observed:** Socket.IO is used for message delivery, read receipts, typing, presence, and selected conversation/user events. The client owns one socket per verified session generation.
 
 ## Messaging decisions / patterns
 
@@ -100,7 +100,7 @@ Any future private persistence must observe this termination before opening acco
 2. **Email dependencies:** `server/package.json` declares both `@getbrevo/brevo` and `nodemailer`. The README says Nodemailer. Inspect `server/src/utils/mail.ts` before changing email behavior.
 3. **Multiple crypto implementations:** `server/src/utils/encryption.ts` is used by the message service and socket handlers. Separate files exist under `server/src/lib/crypto/`, including an encrypt/decrypt implementation with a different encoding/IV format. Do not assume they are interchangeable; trace imports before edits.
 4. **Socket event constants:** `server/src/socket/events.ts` is empty in this snapshot; event strings are inline in handler and client files.
-5. **Socket endpoint:** `client/lib/socket.ts` uses a hard-coded server URL. Confirm intended deployment configuration before changing.
+5. **Socket endpoint:** `client/lib/socket.ts` uses `NEXT_PUBLIC_SOCKET_URL` with a localhost development fallback.
 6. **Test scripts:** Neither package manifest declares a test script.
 7. **Offline support:** No IndexedDB, offline queue, service worker, or offline synchronization implementation is present in this supplied snapshot. Offline support must be designed and implemented as new functionality.
 8. **README roadmap:** File/image sharing, group administration, message search, push notifications, and E2E encryption appear in the roadmap; they must not be treated as shipped features based only on README text.
@@ -108,3 +108,9 @@ Any future private persistence must observe this termination before opening acco
 ## Change policy
 
 Before changing any of the above patterns, explain the current behavior, the proposed alternative, compatibility implications, security implications, and how the change will be tested. Obtain approval for breaking API/schema/protocol changes.
+
+### Phase 2D.1 reconnect and delivery
+
+The session-owned scheduler handles transport and namespace failures. It obtains a fresh ticket for each attempt, defers retry during browser-offline periods, and cancels work on session disposal. A healthy connection has no scheduled probe. Initial deadlines, jitter, and stability windows are defaults pending deployment measurement.
+
+The client guards application emits and removes any packet placed into the namespace buffer during a transport-loss race. Typing signals alone use volatile delivery. A rejected send keeps the draft. A dispatch without confirmation becomes delivery unknown in memory, with no automatic replay. Phase 2D.1 provides no historical mutation replay or durable delivery. Existing avatar, credential, and deployed-browser verification gates still apply.

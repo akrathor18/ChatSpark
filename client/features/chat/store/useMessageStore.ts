@@ -48,7 +48,11 @@ export const useMessageStore = create<MessageState>((set, get) => ({
             set((state) => ({
                 messages: {
                     ...state.messages,
-                    [conversationId]: messageList
+                    [conversationId]: [
+                        ...messageList,
+                        ...(state.messages[conversationId] ?? []).filter(message =>
+                            message.tempId && !message._id && !message.id),
+                    ]
                 },
                 hasMore: {
                     ...state.hasMore,
@@ -153,7 +157,7 @@ export const useMessageStore = create<MessageState>((set, get) => ({
 
             // 2. Otherwise check for duplicate by _id or id
             const newId = msg._id?.toString() || msg.id?.toString();
-            const isDuplicate = conversationMessages.some(
+            const isDuplicate = newId && conversationMessages.some(
                 (m) => (m._id?.toString() || m.id?.toString()) === newId
             );
 

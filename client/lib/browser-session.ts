@@ -1,5 +1,5 @@
 import { uuid } from "./transition-id";
-import { captureSession, sessionStore, terminateSession, type SessionScope } from "./session";
+import { captureSession, isCurrentSession, sessionStore, terminateSession, type SessionScope } from "./session";
 import { commitEligible, denials, eligible, invalidateHead, namespace, ownsPending, positive,
     publishDenial, readHead, retire, writeRecord, type Operation, type RecordState } from "./transition-record";
 
@@ -59,6 +59,16 @@ export function endCurrentSession(notice: string) {
     lock(notice);
     if (!id) return;
     denyVerified(id);
+}
+
+export function permitsSocketWork(scope: SessionScope) {
+    if (!isCurrentSession(scope) || document.visibilityState === "hidden") return false;
+    const id = sessionStore.getState().verifiedTransition;
+    try {
+        if (id && id !== blockedId && eligible()?.id === id) return true;
+    } catch { /* Reconciliation handles storage denial and failure. */ }
+    void reconcile();
+    return false;
 }
 
 function denyVerified(id: string) {
@@ -136,12 +146,16 @@ export function mountCoordination() {
         if (event.key === null || event.key.startsWith(namespace)) void reconcile();
     };
     const resume = () => { void reconcile(Date.now() - lastVerified >= 60000); };
+    const online = () => {
+        if (sessionStore.getState().status === "unavailable") void reconcile();
+    };
     const hide = () => lock();
     const depart = () => { documentEpoch++; hide(); };
     const visibility = () => document.visibilityState === "hidden" ? hide() : resume();
     const show = (event: PageTransitionEvent) => { void reconcile(event.persisted); };
     window.addEventListener("storage", storage);
     window.addEventListener("focus", resume);
+    window.addEventListener("online", online);
     window.addEventListener("pagehide", depart);
     window.addEventListener("pageshow", show);
     document.addEventListener("visibilitychange", visibility);
@@ -153,6 +167,7 @@ export function mountCoordination() {
         channel = undefined;
         window.removeEventListener("storage", storage);
         window.removeEventListener("focus", resume);
+        window.removeEventListener("online", online);
         window.removeEventListener("pagehide", depart);
         window.removeEventListener("pageshow", show);
         document.removeEventListener("visibilitychange", visibility);

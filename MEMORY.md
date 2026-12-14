@@ -1,5 +1,12 @@
 # ChatSpark project memory
 
+## Phase 2D.1 — connectivity and reconnection
+
+- The client tracks browser hints, gateway and Render HTTP reachability, socket connection state and recovery independently. The existing session coordinator still controls private access. The public health route forwards no account identity, is database-free, and has no healthy-operation poll.
+- One visible, verified session owner handles retries and obtains a fresh single-use ticket for each namespace attempt. Hide, logout and account replacement dispose the owner. The send boundary rejects disconnected events and removes synchronously buffered packets. Rejected sends retain drafts and dispatched sends without confirmation become delivery unknown in memory.
+- Verified: 38/38 client and 18/18 server Node tests, both builds and standalone TypeScript checks, the Chromium cross-tab fixture, and the built protected-shell integration test passed. Focused lint exited successfully with 15 existing warnings. Server transport coverage uses loopback Socket.IO with mocked MongoDB I/O. The Chromium test uses a fixture identity service. Real MongoDB, OAuth, bfcache, deployed behavior, and cold-start timings remain unverified.
+- Review 2D.1 before beginning compound-cursor pagination (2D.2). Acknowledged subscriptions and bounded canonical refresh remain 2D.3. Full connectivity and delivery UI remain 2D.4. Existing production blockers below still apply.
+
 ## Phase 2C.4 — cross-tab isolation and offline logout
 
 - The document-scoped session coordinator remains the private-access authority. The root browser adapter requires a durable versioned transition record, checks opaque localStorage denial records, sends BroadcastChannel wake-ups with storage-event fallback, and gates private UI on independent no-store identity verification.

@@ -22,7 +22,10 @@ export const initSocket = (io: Server) => {
         } catch (error) {
             if (room) await socket.leave(room);
             if (!(error instanceof AppError)) console.error("Socket authentication lookup failed");
-            next(new Error(error instanceof AppError ? "Unauthorized" : "Authentication service unavailable"));
+            const rejected = error instanceof AppError && error.statusCode < 500;
+            next(Object.assign(new Error(rejected ? "Unauthorized" : "Authentication service unavailable"), {
+                data: { code: rejected ? "TICKET_REJECTED" : "TEMPORARILY_UNAVAILABLE" },
+            }));
             return;
         }
         next();

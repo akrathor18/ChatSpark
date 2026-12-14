@@ -594,7 +594,7 @@ const MessageItem = memo(({
           )}
         </MessageContextMenu>
 
-        {(!nextSame || isLast) && (
+        {(!nextSame || isLast || message.status === "unknown" || message.status === "failed") && (
           <div
             className={cn(
               "mt-1 flex items-center gap-1 text-[10px] text-muted-foreground",
@@ -607,7 +607,11 @@ const MessageItem = memo(({
             <span>{message.timestamp}</span>
             {message.isSent && !message.isUnsent && (
               <span className={cn(message.status === "read" ? "text-primary" : "text-muted-foreground")}>
-                {message.status === "read" ? (
+                {message.status === "unknown" ? (
+                  <span>Delivery unknown</span>
+                ) : message.status === "failed" ? (
+                  <span>Send failed</span>
+                ) : message.status === "read" ? (
                   <CheckCheck className="h-3 w-3" />
                 ) : message.status === "sending" ? (
                   <Clock className="h-3 w-3 animate-pulse" />

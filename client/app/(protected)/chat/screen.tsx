@@ -71,7 +71,7 @@ export default function ChatPage() {
   }, [setSelectedConversationId]);
 
   const handleSendMessage = useCallback((content: string, replyToId?: string) => {
-    sendMessage(content, replyToId);
+    return sendMessage(content, replyToId);
   }, [sendMessage]);
 
   const handleTyping = useCallback(() => {

@@ -8,7 +8,7 @@ import { useConversationStore } from "../store/useConversationStore"
 import { useMessageStore } from "../store/useMessageStore"
 import { useChatSocket } from "../hooks/useChatSocket"
 import * as messageService from "../services/message.service"
-import { getSocket } from "@/lib/socket"
+import { emitSocket, getSocket } from "@/lib/socket"
 import { VirtuosoHandle } from "react-virtuoso"
 import { requestNotificationPermission } from "@/lib/notification"
 
@@ -18,7 +18,7 @@ export interface Message {
     timestamp: string
     createdAt: string
     isSent: boolean
-    status?: "sending" | "sent" | "read" | "failed"
+    status?: "sending" | "sent" | "read" | "failed" | "unknown"
     isUnsent?: boolean
     isEdited?: boolean
     editedAt?: string
@@ -44,7 +44,7 @@ export interface ChatUser {
 interface ChatContainerProps {
     user: ChatUser | null
     messages: Message[]
-    onSendMessage: (content: string, replyToId?: string) => void
+    onSendMessage: (content: string, replyToId?: string) => boolean
     onTyping?: () => void
     onBack?: () => void
     onDeleteChat?: () => void
@@ -73,7 +73,7 @@ export function ChatContainer({
     const [infoMessageId, setInfoMessageId] = useState<string | null>(null)
     const [isInfoOpen, setIsInfoOpen] = useState(false)
     const { typingUsers, selectedConversationId, replyingTo, setReplyingTo } = useConversationStore();
-    const { fetchOlderMessages, isLoadingOlder, hasMore, isLoading, removeMessage, markAsUnsent, updateMessage } = useMessageStore();
+    const { fetchOlderMessages, isLoadingOlder, hasMore, isLoading, removeMessage, updateMessage } = useMessageStore();
 
     // Calculate if others are typing
     const isOtherTyping = !!(selectedConversationId && Object.keys(typingUsers[selectedConversationId] || {}).length > 0);
@@ -126,7 +126,7 @@ export function ChatContainer({
     const handleSend = useCallback(() => {
         if (!inputValue.trim()) return
 
-        onSendMessage(inputValue.trim(), replyingTo?.id)
+        if (!onSendMessage(inputValue.trim(), replyingTo?.id)) return
         setInputValue("")
 
         // Clear reply state after sending
@@ -200,26 +200,14 @@ export function ChatContainer({
         }
     }, [])
 
-    const handleUnsendMessage = useCallback(async (messageId: string) => {
+    const handleUnsendMessage = useCallback((messageId: string) => {
         if (!selectedConversationId) return
-
-        try {
-            // Optimistic update
-            markAsUnsent(selectedConversationId, messageId)
-            
-            // Also emit via socket for real-time broadcast
-            const socket = getSocket()
-            if (!socket) return
-            const userId = user?.id
-            socket.emit("unsend_message", {
-                conversationId: selectedConversationId,
-                messageId,
-                senderId: userId,
-            })
-        } catch (err) {
-            console.error("Failed to unsend message:", err)
-        }
-    }, [selectedConversationId, markAsUnsent])
+        const scope = captureSession()
+        emitSocket(getSocket(scope), scope, "unsend_message", {
+            conversationId: selectedConversationId,
+            messageId,
+        })
+    }, [selectedConversationId])
 
     const handleDeleteMessage = useCallback(async (messageId: string) => {
         const scope = captureSession()

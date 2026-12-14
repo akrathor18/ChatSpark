@@ -64,7 +64,7 @@ function boundedDelay(milliseconds: number): number | undefined {
         : undefined;
 }
 
-function parseRetryAfter(header: unknown, bodySeconds: unknown): number | undefined {
+export function parseRetryAfter(header: unknown, bodySeconds?: unknown): number | undefined {
     if (typeof header === "string" || typeof header === "number") {
         const value = String(header).trim();
         if (/^\d+$/.test(value)) {

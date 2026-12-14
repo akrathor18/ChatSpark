@@ -1,6 +1,6 @@
-import { captureSession, isCurrentSession } from "@/lib/session";
+import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 import { useEffect, useMemo, useRef } from "react";
-import { getSocket } from "@/lib/socket";
+import { emitSocket, getSocket, startSocket } from "@/lib/socket";
 import { useMessageStore } from "@/features/chat/store/useMessageStore";
 import { useConversationStore } from "@/features/chat/store/useConversationStore";
 import { useProfileStore } from "@/features/profile/store/useProfileStore";
@@ -14,17 +14,18 @@ export const useChatSocket = (
   const scope = useMemo(captureSession, []);
   const socket = getSocket(scope);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const joined = useRef<string | null>(null);
 
   useEffect(() => {
     if (!socket || !isCurrentSession(scope)) return;
     const onConnect = () => {
       if (!isCurrentSession(scope)) return;
 
-      if (userId) {
-        socket.emit("register_user");
+      const selected = useConversationStore.getState().selectedConversationId;
+      if (selected && emitSocket(socket, scope, "join_conversation", selected)) {
+        joined.current = selected;
+        emitSocket(socket, scope, "mark_read", { conversationId: selected });
       }
-
-      socket.emit("get_online_users");
     };
 
     const onReceiveMessage = (message: any) => {
@@ -50,7 +51,7 @@ export const useChatSocket = (
       }
 
       if (conversationId?.toString() === convId && currentUserId !== sendId) {
-        socket.emit("mark_read", { conversationId: convId });
+        emitSocket(socket, scope, "mark_read", { conversationId: convId });
       }
 
       // ── Notification Logic ──
@@ -73,7 +74,7 @@ export const useChatSocket = (
               title: senderName,
               body: cleanMessage.content || "Sent an attachment",
               onClick: () => {
-                useConversationStore.getState().setSelectedConversationId(convId);
+                if (isCurrentSession(scope)) useConversationStore.getState().setSelectedConversationId(convId);
               }
             });
           }
@@ -91,13 +92,11 @@ export const useChatSocket = (
 
     const onMessageFailed = (data: any) => {
       if (!isCurrentSession(scope)) return;
-      const { tempId, error } = data;
-      if (conversationId) {
-        useMessageStore.getState().updateMessage(conversationId, tempId, {
-          status: "failed",
-          error,
-        });
-      }
+      updatePending(data.tempId, "unknown");
+    };
+
+    const onRateLimited = (data: { event: string; tempId?: string }) => {
+      if (isCurrentSession(scope) && data.event === "send_message" && data.tempId) updatePending(data.tempId, "failed");
     };
 
     const onUserOnline = ({ userId }: any) => {
@@ -119,7 +118,16 @@ export const useChatSocket = (
 
     const onDisconnect = () => {
       if (!isCurrentSession(scope)) return;
+      joined.current = null;
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
       useConversationStore.getState().resetOnlineUsers();
+      useConversationStore.getState().resetTyping();
+      for (const messages of Object.values(useMessageStore.getState().messages)) {
+        for (const message of messages) {
+          if (message.tempId && message.status === "sending") updatePending(message.tempId, "unknown");
+        }
+      }
     };
 
     const onTyping = ({ conversationId: convId, userId: uid }: any) => {
@@ -165,12 +173,7 @@ export const useChatSocket = (
     const onMessageBlocked = (data: any) => {
       if (!isCurrentSession(scope)) return;
       const { conversationId: convId, tempId } = data;
-      if (convId) {
-        useMessageStore.getState().updateMessage(convId, tempId, {
-          status: "failed",
-          error: "Message blocked",
-        });
-      }
+      if (convId) updatePending(tempId, "failed");
     };
 
     const onMessageUnsent = (data: any) => {
@@ -200,6 +203,7 @@ export const useChatSocket = (
     socket.on("receive_message", onReceiveMessage);
     socket.on("messages_read", onMessagesRead);
     socket.on("message_failed", onMessageFailed);
+    socket.on("rate_limited", onRateLimited);
 
     socket.on("user_online", onUserOnline);
     socket.on("user_offline", onUserOffline);
@@ -214,12 +218,7 @@ export const useChatSocket = (
     socket.on("message_unsent", onMessageUnsent);
     socket.on("message_edited", onMessageEdited);
 
-    if (socket.connected) onConnect();
-    else if (!socket.active) socket.connect();
-
-    if (conversationId && userId) {
-      socket.emit("mark_read", { conversationId });
-    }
+    startSocket(socket);
 
     const stopTimer = () => {
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
@@ -233,6 +232,7 @@ export const useChatSocket = (
       socket.off("receive_message", onReceiveMessage);
       socket.off("messages_read", onMessagesRead);
       socket.off("message_failed", onMessageFailed);
+      socket.off("rate_limited", onRateLimited);
 
       socket.off("user_online", onUserOnline);
       socket.off("user_offline", onUserOffline);
@@ -252,18 +252,19 @@ export const useChatSocket = (
   }, [conversationId, userId, socket, scope, onNewMessage]);
 
   useEffect(() => {
-    if (socket && isCurrentSession(scope) && conversationId) {
-      socket.emit("join_conversation", conversationId);
+    if (conversationId && joined.current !== conversationId && emitSocket(socket, scope, "join_conversation", conversationId)) {
+      joined.current = conversationId;
+      emitSocket(socket, scope, "mark_read", { conversationId });
     }
   }, [conversationId, socket, scope]);
 
   const sendMessage = (content: string, replyToId?: string) => {
-    if (!socket || !isCurrentSession(scope) || !conversationId || !userId) return;
+    if (!socket || !isCurrentSession(scope) || !conversationId || !userId) return false;
 
     // Stop typing immediately when sending
     stopTyping();
 
-    const tempId = `optimistic_${Date.now()}`;
+    const tempId = `optimistic_${crypto.randomUUID()}`;
     const convId = conversationId.toString();
     const currentUserId = userId.toString();
 
@@ -291,15 +292,16 @@ export const useChatSocket = (
       ...(optimisticReplyTo ? { replyTo: optimisticReplyTo } : {}),
     };
 
-    useMessageStore.getState().addMessage(optimisticMessage);
-    useConversationStore.getState().updateConversationFromMessage(optimisticMessage);
-
-    socket.emit("send_message", {
+    if (!emitSocket(socket, scope, "send_message", {
       conversationId: convId,
       content,
       tempId,
       ...(replyToId ? { replyTo: replyToId } : {}),
-    });
+    })) return false;
+    useMessageStore.getState().addMessage(optimisticMessage);
+    useConversationStore.getState().updateConversationFromMessage(optimisticMessage);
+    sessionTimeout(scope, () => updatePending(tempId, "unknown"), 15_000);
+    return true;
   };
 
   const startTyping = () => {
@@ -308,7 +310,7 @@ export const useChatSocket = (
     // Emit "typing" only at the start of each debounce window.
     // If no timeout is pending, this is the first keystroke of a new burst.
     if (!typingTimeoutRef.current) {
-      socket.emit("typing", { conversationId });
+      if (!emitSocket(socket, scope, "typing", { conversationId })) return;
     } else {
       clearTimeout(typingTimeoutRef.current);
     }
@@ -324,9 +326,21 @@ export const useChatSocket = (
     if (typingTimeoutRef.current) {
         clearTimeout(typingTimeoutRef.current);
         typingTimeoutRef.current = null;
-        socket.emit("stop_typing", { conversationId });
+        emitSocket(socket, scope, "stop_typing", { conversationId });
     }
   };
 
   return { sendMessage, startTyping };
 };
+
+function updatePending(tempId: string, status: "unknown" | "failed") {
+  const store = useMessageStore.getState();
+  for (const [id, messages] of Object.entries(store.messages)) {
+    const pending = messages.find(message => message.tempId === tempId && !message._id &&
+      (message.status === "sending" || message.status === "unknown"));
+    if (pending) {
+      store.updateMessage(id, tempId, { status });
+      return;
+    }
+  }
+}
