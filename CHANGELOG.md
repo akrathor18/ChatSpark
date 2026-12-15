@@ -14,6 +14,7 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Prevent skipped messages at equal-timestamp history boundaries and preserve live updates while loading older pages.
 - Prevent Socket.IO from replaying chat events after a disconnect, preserve rejected drafts, and show unconfirmed sends as delivery unknown.
 - Debounce username availability checks and cancel superseded requests in profile and onboarding.
 

@@ -1,4 +1,5 @@
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
+import { parseMessagePagination } from "../services/messagePagination.js";
 import { AppError } from "../utils/AppError.js";
 import { getConversationMemberIds, requireObjectId } from "../services/conversationAuthorization.service.js";
 import { getConversationRecipientRooms } from "../socket/conversationRecipients.js";
@@ -31,21 +32,33 @@ export const sendMessage = async (req: Request, res: Response) => {
   }
 };
 
+export function validateMessagePagination(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.locals.messagePagination = parseMessagePagination(req.query);
+  } catch (error) {
+    if (error instanceof AppError) {
+      res.status(error.statusCode).json({ code: error.code, message: error.message });
+      return;
+    }
+    next(error);
+    return;
+  }
+  next();
+}
+
 export const getMessages = async (req: Request, res: Response) => {
   try {
 
     const conversationId = req.params.conversationId as string;
     const userId = (req as any).user.id;
-    const { limit, before } = req.query;
-
-    const messages = await messageService.getConversationMessages(
+    const pagination = res.locals.messagePagination as ReturnType<typeof parseMessagePagination>;
+    const page = await messageService.getMessageHistory(
       conversationId,
       userId,
-      limit ? parseInt(limit as string) : 20,
-      before as string
+      pagination
     );
 
-    res.json(messages);
+    res.json(pagination.mode === "cursor" ? page : page.messages);
 
   } catch (error) {
     respondWithMessageError(res, error, "Failed to fetch messages");

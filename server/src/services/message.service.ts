@@ -3,6 +3,9 @@ import { Conversation } from "../models/conversations.model.js";
 import { getConversationMemberIds, requireConversationAccess, requireObjectId } from "./conversationAuthorization.service.js";
 import { isBlockedService } from "./block.service.js";
 import { AppError } from "../utils/AppError.js";
+import { Types, type QueryFilter } from "mongoose";
+import type { IMessage } from "../models/message.model.js";
+import type { MessagePagination } from "./messagePagination.js";
 import {
   encrypt,
   decrypt,
@@ -113,27 +116,36 @@ export const createMessage = async ({
 
 export const getConversationMessages = async (
   conversationId: string,
-  userId: string,
-  limit: number = 20,
-  before?: string
-) => {
+  userId: string
+) => (await getMessageHistory(conversationId, userId, { mode: "legacy", limit: 20 })).messages;
+
+export async function getMessageHistory(conversationId: string, userId: string, pagination: MessagePagination) {
   const conversation = await requireConversationAccess(conversationId, userId);
-  conversationId = conversation._id.toString();
-  const query: any = {
-    conversationId,
-    deletedFor: { $nin: [userId] },
+  const visibility: QueryFilter<IMessage> = {
+    conversationId: conversation._id,
+    deletedFor: { $nin: [new Types.ObjectId(userId)] },
   };
-
-  if (before) {
-    query.createdAt = { $lt: new Date(before) };
+  let query = visibility;
+  if (pagination.mode === "cursor" && pagination.before) {
+    const { createdAt, id } = pagination.before;
+    query = { $and: [visibility, { $or: [
+      { createdAt: { $lt: createdAt } },
+      { createdAt, _id: { $lt: id } },
+    ] }] };
+  } else if (pagination.mode === "legacy" && pagination.before) {
+    query = { ...visibility, createdAt: { $lt: pagination.before } };
   }
-
-  const messages = await Message.find(query)
-    .sort({ createdAt: -1 })
-    .limit(limit)
-    .populate({
+  const rows = await Message.find(query)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(pagination.limit + (pagination.mode === "cursor" ? 1 : 0));
+  const hasMore = rows.length > pagination.limit;
+  const retained = rows.slice(0, pagination.limit);
+  const boundary = retained.at(-1);
+  const nextCursor = hasMore && boundary
+    ? { createdAt: boundary.createdAt.toISOString(), id: boundary._id.toHexString() } : null;
+  if (retained.length) await Message.populate(retained, {
       path: "replyTo",
-      match: { conversationId },
+      match: { conversationId: conversation._id },
       select: "content senderId isUnsent",
       populate: {
         path: "senderId",
@@ -142,7 +154,7 @@ export const getConversationMessages = async (
     });
 
   // Decrypt and serialize for the client
-  return messages.reverse().map((msg) => {
+  const messages = retained.reverse().map((msg) => {
     const plain = msg.toObject();
     const decrypted = decryptMessageContent(plain);
 
@@ -164,7 +176,8 @@ export const getConversationMessages = async (
 
     return decrypted;
   });
-};
+  return { messages, nextCursor, hasMore };
+}
 
 export const unsendMessage = async (
   messageId: string,

@@ -1,13 +1,14 @@
 import { captureSession, isCurrentSession, registerPrivateReset } from "@/lib/session";
-import { getApiErrorMessage } from "@/api/api-error";
+import { getApiErrorMessage, normalizeApiError } from "@/api/api-error";
 import { create } from "zustand";
+import { useConversationStore } from "./useConversationStore";
 import * as messageService from "@/features/chat/services/message.service";
 
 interface MessageState {
     messages: Record<string, any[]>;
     isLoading: boolean;
-    isLoadingOlder: boolean;
-    hasMore: Record<string, boolean>;
+    history: Record<string, HistoryState>;
+    cancelHistory: (conversationId?: string) => void;
     error: string | null;
     fetchMessages: (conversationId: string) => Promise<void>;
     fetchOlderMessages: (conversationId: string) => Promise<void>;
@@ -18,223 +19,282 @@ interface MessageState {
 }
 
 const MESSAGES_LIMIT = 50;
+const MAX_OBSERVATIONS = 512;
+export const INITIAL_HISTORY_INDEX = 100_000;
 
-export const useMessageStore = create<MessageState>((set, get) => ({
-    messages: {},
-    isLoading: false,
-    isLoadingOlder: false,
-    hasMore: {},
-    error: null,
-    
-    fetchMessages: async (conversationIdInput) => {
+type HistoryState = {
+    nextCursor: messageService.MessageCursor | null;
+    hasMore: boolean;
+    loading: "initial" | "older" | null;
+    olderError: string | null;
+    firstItemIndex: number;
+};
+
+const initialHistory: HistoryState = {
+    nextCursor: null, hasMore: false, loading: null, olderError: null, firstItemIndex: INITIAL_HISTORY_INDEX,
+};
+
+type Observation = { patch?: Record<string, unknown>; added?: boolean; removed?: boolean };
+type HistoryRequest = {
+    controller: AbortController;
+    observations: Map<string, Observation>;
+    overflow: boolean;
+};
+let active: { id: string; request: HistoryRequest } | undefined;
+
+function observe(id: string, messageId: string, update: Observation) {
+    if (active?.id !== id || !/^[a-f0-9]{24}$/.test(messageId)) return;
+    const request = active.request;
+    const previous = request.observations.get(messageId);
+    if (previous?.removed || request.overflow) return;
+    if (!previous && request.observations.size >= MAX_OBSERVATIONS) {
+        request.overflow = true;
+        request.observations.clear();
+        return;
+    }
+    request.observations.set(messageId, {
+        ...previous, ...update, patch: { ...previous?.patch, ...update.patch },
+    });
+}
+
+export const useMessageStore = create<MessageState>((set, get) => {
+    async function loadHistory(id: string, older: boolean) {
         const scope = captureSession();
-        if (!isCurrentSession(scope)) return;
-        const conversationId = conversationIdInput?.toString();
-        if (!conversationId) return;
+        const selected = () => useConversationStore.getState().selectedConversationId === id;
+        if (!scope || !isCurrentSession(scope) || !id || !selected()) return;
+        const history = get().history[id] ?? initialHistory;
+        if (active?.id === id && (older || history.loading === "initial")) return;
+        const cursor = older ? history.nextCursor : undefined;
+        if (older && (!history.hasMore || !cursor)) return;
 
+        get().cancelHistory();
+        const request: HistoryRequest = { controller: new AbortController(), observations: new Map(), overflow: false };
+        active = { id, request };
+        const ownsRequest = () => isCurrentSession(scope) && selected() && active?.request === request &&
+            !request.controller.signal.aborted;
+        set(state => ({
+            isLoading: !older,
+            error: null,
+            history: { ...state.history, [id]: { ...history, loading: older ? "older" : "initial", olderError: null } },
+        }));
         try {
-            set({ isLoading: true, error: null });
-
-            
-            const res: any = await messageService.fetchMessages(conversationId, { limit: MESSAGES_LIMIT });
-            if (!isCurrentSession(scope)) return;
-            
-            console.log(`Store: Fetched ${res?.length || 0} initial messages for ${conversationId}`);
-            
-            const messageList = Array.isArray(res) 
-                ? res 
-                : (Array.isArray(res?.data) ? res.data : []);
-
-            set((state) => ({
-                messages: {
-                    ...state.messages,
-                    [conversationId]: [
-                        ...messageList,
-                        ...(state.messages[conversationId] ?? []).filter(message =>
-                            message.tempId && !message._id && !message.id),
-                    ]
-                },
-                hasMore: {
-                    ...state.hasMore,
-                    [conversationId]: messageList.length >= MESSAGES_LIMIT
-                },
-                isLoading: false
-            }));
-
-        } catch (error) {
-            if (!isCurrentSession(scope)) return;
-            console.error("Store: fetchMessages error", error);
-            set({ isLoading: false, error: getApiErrorMessage(error) });
-        }
-    },
-
-    fetchOlderMessages: async (conversationIdInput) => {
-        const scope = captureSession();
-        if (!isCurrentSession(scope)) return;
-        const conversationId = conversationIdInput?.toString();
-        if (!conversationId) return;
-
-        const { messages, hasMore, isLoadingOlder } = get();
-        
-        if (isLoadingOlder || hasMore[conversationId] === false) return;
-
-        try {
-            const conversationMessages = messages[conversationId] || [];
-            
-            // Can't load older if we have none (use fetchMessages instead)
-            if (conversationMessages.length === 0) return;
-
-            const oldestMessage = conversationMessages[0];
-            const before = oldestMessage.createdAt;
-
-            if (!before) {
-                console.warn("Store: Cannot fetch older, oldest message missing createdAt");
-                return;
-            }
-
-            set({ isLoadingOlder: true });
-            console.log(`Store: Fetching messages older than ${before} for ${conversationId}`);
-
-            const res: any = await messageService.fetchMessages(conversationId, { 
-                limit: MESSAGES_LIMIT, 
-                before 
+            const page = await messageService.fetchMessages(id, {
+                limit: MESSAGES_LIMIT, cursor: cursor ?? undefined, signal: request.controller.signal, scope,
             });
-            if (!isCurrentSession(scope)) return;
-            
-            const olderMessages = Array.isArray(res) 
-                ? res 
-                : (Array.isArray(res?.data) ? res.data : []);
-
-            console.log(`Store: Fetched ${olderMessages.length} older messages`);
-
-            set((state) => ({
-                messages: {
-                    ...state.messages,
-                    [conversationId]: [...olderMessages, ...conversationMessages]
-                },
-                hasMore: {
-                    ...state.hasMore,
-                    [conversationId]: olderMessages.length >= MESSAGES_LIMIT
-                },
-                isLoadingOlder: false
-            }));
-
-        } catch (error) {
-            if (!isCurrentSession(scope)) return;
-            console.error("Store: fetchOlderMessages error", error);
-            set({ isLoadingOlder: false });
-        }
-    },
-
-    addMessage: (msg: any) =>
-        set((state) => {
-            const conversationId = msg.conversationId?.toString();
-            if (!conversationId) return state;
-
-            const conversationMessages = state.messages[conversationId] || [];
-            
-            // 1. Check if we have an optimistic message with the same tempId
-            const optimisticIndex = msg.tempId 
-                ? conversationMessages.findIndex((m) => m.tempId === msg.tempId)
-                : -1;
-
-            if (optimisticIndex !== -1) {
-                console.log(`Store: Confirming message [${msg.tempId}] -> [${msg._id}] in ${conversationId}`);
-                // Replace optimistic message with confirmed one
-                const updatedMessages = [...conversationMessages];
-                updatedMessages[optimisticIndex] = {
-                    ...updatedMessages[optimisticIndex],
-                    ...msg,
-                    status: msg.status || "sent"
+            if (!ownsRequest()) return;
+            if (request.overflow) throw new Error("Chat changed while loading history. Please retry.");
+            set(state => {
+                const current = state.messages[id] ?? [];
+                const canonical = new Map<string, typeof current[number]>();
+                for (const row of page.messages) {
+                    const observation = request.observations.get(row._id);
+                    if (!observation?.removed && !canonical.has(row._id)) {
+                        canonical.set(row._id, { ...row, ...observation?.patch });
+                    }
+                }
+                let rows: typeof current;
+                let prepend = 0;
+                if (older) {
+                    for (const row of current) if (row._id) canonical.delete(row._id);
+                    prepend = canonical.size;
+                    rows = [...canonical.values(), ...current];
+                } else {
+                    for (const row of current) {
+                        if (row._id && (request.observations.get(row._id)?.added || canonical.has(row._id))) {
+                            const observation = request.observations.get(row._id);
+                            if (!observation?.removed) {
+                                canonical.set(row._id, {
+                                    ...(observation?.added ? row : canonical.get(row._id)),
+                                    ...(row.tempId && { tempId: row.tempId }),
+                                    ...observation?.patch,
+                                });
+                            }
+                        }
+                    }
+                    rows = [...canonical.values()].sort((a, b) =>
+                        a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 :
+                            a._id < b._id ? -1 : a._id > b._id ? 1 : 0);
+                    rows.push(...current.filter(row => !row._id && row.tempId));
+                }
+                return {
+                    messages: { ...state.messages, [id]: rows },
+                    history: { ...state.history, [id]: {
+                        nextCursor: page.nextCursor,
+                        hasMore: page.hasMore,
+                        olderError: null,
+                        loading: null,
+                        firstItemIndex: older ? history.firstItemIndex - prepend : INITIAL_HISTORY_INDEX,
+                    } },
                 };
+            });
+        } catch (error) {
+            if (!ownsRequest()) return;
+            const failure = normalizeApiError(error);
+            if (failure.kind === "cancelled") return;
+            if (failure.status === 404) {
+                set(state => {
+                    const messages = { ...state.messages };
+                    const historyByConversation = { ...state.history };
+                    delete messages[id];
+                    delete historyByConversation[id];
+                    return { messages, history: historyByConversation, error: failure.message };
+                });
+            } else if (older) {
+                set(state => ({ history: { ...state.history,
+                    [id]: { ...state.history[id], olderError: getApiErrorMessage(failure) },
+                } }));
+            } else {
+                set({ error: getApiErrorMessage(failure) });
+            }
+        } finally {
+            if (ownsRequest()) get().cancelHistory(id);
+        }
+    }
+
+    return {
+        messages: {},
+        isLoading: false,
+        history: {},
+        error: null,
+        fetchMessages: id => loadHistory(id, false),
+        fetchOlderMessages: id => loadHistory(id, true),
+        cancelHistory: (conversationId) => {
+            if (!active || (conversationId && active.id !== conversationId)) return;
+            const { id, request } = active;
+            active = undefined;
+            request.observations.clear();
+            request.controller.abort();
+            set(state => ({
+                isLoading: false,
+                history: state.history[id]
+                    ? { ...state.history, [id]: { ...state.history[id], loading: null } }
+                    : state.history,
+            }));
+        },
+
+        addMessage: (msg: any) =>
+            set((state) => {
+                const conversationId = msg.conversationId?.toString();
+                if (!conversationId) return state;
+
+                const conversationMessages = state.messages[conversationId] || [];
+
+                // 1. Check if we have an optimistic message with the same tempId
+                const optimisticIndex = msg.tempId
+                    ? conversationMessages.findIndex((m) => m.tempId === msg.tempId)
+                    : -1;
+
+                if (optimisticIndex !== -1) {
+                    if (msg._id) observe(conversationId, String(msg._id), { added: true });
+                    console.log(`Store: Confirming message [${msg.tempId}] -> [${msg._id}] in ${conversationId}`);
+                    // Replace optimistic message with confirmed one
+                    const updatedMessages = [...conversationMessages];
+                    updatedMessages[optimisticIndex] = {
+                        ...updatedMessages[optimisticIndex],
+                        ...msg,
+                        ...conversationMessages.find((row) => row._id && String(row._id) === String(msg._id)),
+                        tempId: msg.tempId,
+                        status: msg.status || "sent"
+                    };
+                    return {
+                        messages: {
+                            ...state.messages,
+                            [conversationId]: updatedMessages.filter((row, index) => index === optimisticIndex || !row._id || String(row._id) !== String(msg._id))
+                        }
+                    };
+                }
+
+                // 2. Otherwise check for duplicate by _id or id
+                const newId = msg._id?.toString() || msg.id?.toString();
+                const isDuplicate = newId && conversationMessages.some(
+                    (m) => (m._id?.toString() || m.id?.toString()) === newId
+                );
+
+                if (isDuplicate) return state;
+                if (msg._id) observe(conversationId, String(msg._id), { added: true });
+
+                console.log(`Store: Adding new message to ${conversationId}`);
+                return {
+                    messages: {
+                        ...state.messages,
+                        [conversationId]: [...conversationMessages, msg]
+                    }
+                };
+            }),
+
+        updateMessage: (conversationIdInput, messageId, updates) =>
+            set((state) => {
+                const conversationId = conversationIdInput?.toString();
+                if (!conversationId) return state;
+
+                observe(conversationId, String(messageId), { patch: updates });
+                const conversationMessages = state.messages[conversationId] || [];
+                const updatedMessages = conversationMessages.map((m) => {
+                    const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
+                    const matchId = messageId?.toString();
+
+                    if (targetId === matchId || m.tempId === matchId) {
+                        return { ...m, ...updates };
+                    }
+                    return m;
+                });
+
                 return {
                     messages: {
                         ...state.messages,
                         [conversationId]: updatedMessages
                     }
                 };
-            }
+            }),
 
-            // 2. Otherwise check for duplicate by _id or id
-            const newId = msg._id?.toString() || msg.id?.toString();
-            const isDuplicate = newId && conversationMessages.some(
-                (m) => (m._id?.toString() || m.id?.toString()) === newId
-            );
+        removeMessage: (conversationIdInput, messageId) =>
+            set((state) => {
+                const conversationId = conversationIdInput?.toString();
+                if (!conversationId) return state;
 
-            if (isDuplicate) return state;
+                observe(conversationId, String(messageId), { removed: true });
+                const conversationMessages = state.messages[conversationId] || [];
+                const filtered = conversationMessages.filter((m) => {
+                    const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
+                    return targetId !== messageId?.toString();
+                });
 
-            console.log(`Store: Adding new message to ${conversationId}`);
-            return {
-                messages: {
-                    ...state.messages,
-                    [conversationId]: [...conversationMessages, msg]
-                }
-            };
-        }),
+                return {
+                    messages: {
+                        ...state.messages,
+                        [conversationId]: filtered
+                    }
+                };
+            }),
 
-    updateMessage: (conversationIdInput, messageId, updates) =>
-        set((state) => {
-            const conversationId = conversationIdInput?.toString();
-            if (!conversationId) return state;
+        markAsUnsent: (conversationIdInput, messageId) =>
+            set((state) => {
+                const conversationId = conversationIdInput?.toString();
+                if (!conversationId) return state;
 
-            const conversationMessages = state.messages[conversationId] || [];
-            const updatedMessages = conversationMessages.map((m) => {
-                const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
-                const matchId = messageId?.toString();
-                
-                if (targetId === matchId || m.tempId === matchId) {
-                    return { ...m, ...updates };
-                }
-                return m;
-            });
+                observe(conversationId, String(messageId), { patch: { content: "", isUnsent: true } });
+                const conversationMessages = state.messages[conversationId] || [];
+                const updatedMessages = conversationMessages.map((m) => {
+                    const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
+                    if (targetId === messageId?.toString()) {
+                        return { ...m, content: "", isUnsent: true };
+                    }
+                    return m;
+                });
 
-            return {
-                messages: {
-                    ...state.messages,
-                    [conversationId]: updatedMessages
-                }
-            };
-        }),
-
-    removeMessage: (conversationIdInput, messageId) =>
-        set((state) => {
-            const conversationId = conversationIdInput?.toString();
-            if (!conversationId) return state;
-
-            const conversationMessages = state.messages[conversationId] || [];
-            const filtered = conversationMessages.filter((m) => {
-                const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
-                return targetId !== messageId?.toString();
-            });
-
-            return {
-                messages: {
-                    ...state.messages,
-                    [conversationId]: filtered
-                }
-            };
-        }),
-
-    markAsUnsent: (conversationIdInput, messageId) =>
-        set((state) => {
-            const conversationId = conversationIdInput?.toString();
-            if (!conversationId) return state;
-
-            const conversationMessages = state.messages[conversationId] || [];
-            const updatedMessages = conversationMessages.map((m) => {
-                const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
-                if (targetId === messageId?.toString()) {
-                    return { ...m, content: "", isUnsent: true };
-                }
-                return m;
-            });
-
-            return {
-                messages: {
-                    ...state.messages,
-                    [conversationId]: updatedMessages
-                }
-            };
-        }),
-}));
-registerPrivateReset(() => useMessageStore.setState(useMessageStore.getInitialState(), true));
+                return {
+                    messages: {
+                        ...state.messages,
+                        [conversationId]: updatedMessages
+                    }
+                };
+            }),
+    };
+});
+useConversationStore.subscribe((state, previous) => {
+    if (state.selectedConversationId !== previous.selectedConversationId) useMessageStore.getState().cancelHistory();
+});
+registerPrivateReset(() => {
+    useMessageStore.getState().cancelHistory();
+    useMessageStore.setState(useMessageStore.getInitialState(), true);
+});

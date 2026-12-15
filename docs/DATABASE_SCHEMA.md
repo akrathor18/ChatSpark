@@ -98,6 +98,24 @@ The encrypted content subdocument has `_id: false`.
 - Message bodies are encrypted by `server/src/services/message.service.ts` before `Message.create()`.
 - Conversation last-message previews are encrypted using `encryptToJson()`.
 - Message history and info check membership and hide messages deleted for the caller. Reply targets must belong to the parent conversation. Existing cross-conversation reply links are hidden during serialization and left intact in storage.
+
+### Message history index provisioning
+
+Message history sorts by `createdAt: -1, _id: -1` within a conversation. Preserve the existing `conversationId` and standard `_id` indexes. The recommended supporting index is `{ conversationId: 1, createdAt: -1, _id: -1 }`. It is provisioned explicitly and is absent from automatic schema index creation.
+
+Use an isolated, disposable MongoDB server and a dedicated fixture database. Verify the connected host and fixture database name before running any write. Seed several conversations with dense timestamp ties and a mix of deleted-for-me rows. Compare unhinted first-page and compound-boundary queries before and after this fixture-only index build.
+
+```javascript
+const fixture = db.getSiblingDB("chatspark_pagination_fixture")
+fixture.messages.getIndexes()
+fixture.messages.createIndex(
+  { conversationId: 1, createdAt: -1, _id: -1 },
+  { name: "conversation_createdAt_id_desc" }
+)
+fixture.messages.getIndexes()
+```
+
+For the first page and boundary cases, run `.find(filter).sort({ createdAt: -1, _id: -1 }).limit(pageSize + 1).explain("executionStats")`. Record winning stages, blocking sort behavior, `totalKeysExamined`, `totalDocsExamined`, and `nReturned`. Compare fixtures with and without excluded rows for the viewer. The visibility filter can require document fetches beyond the returned page size. The compound index adds storage and write cost. Production provisioning requires separate authorization.
 - Unsend clears encrypted content fields and sets `isUnsent`.
 - Editing is restricted in the service to the original sender and a 15-minute window.
 - Conversation membership is checked before a socket joins a conversation room.

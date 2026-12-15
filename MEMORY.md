@@ -1,5 +1,12 @@
 # ChatSpark project memory
 
+## Phase 2D.2 — compound message history pagination
+
+- Cursor mode returns `{ messages, nextCursor, hasMore }` using an exclusive `(createdAt, _id)` boundary and a trimmed lookahead. Legacy timestamp mode retains its array and collision limitation. Both modes cap requests at 50.
+- The message store scopes cursor, cancellation, and prepend offsets to the selected conversation and current session. It preserves live changes, unresolved sends and confirmed local removals while older pages are in flight.
+- The compound index is documented for explicit provisioning. No production index or data changed. Disposable MongoDB query-plan verification remains pending. Nested reply `deletedFor` behavior remains a separate visibility review.
+- Verified: 41 client and 22 server Node tests, both production builds and standalone TypeScript checks, focused lint with 11 existing warnings and zero errors. Preserve all deployment blockers below. Review 2D.2 before beginning 2D.3.
+
 ## Phase 2D.1 — connectivity and reconnection
 
 - The client tracks browser hints, gateway and Render HTTP reachability, socket connection state and recovery independently. The existing session coordinator still controls private access. The public health route forwards no account identity, is database-free, and has no healthy-operation poll.

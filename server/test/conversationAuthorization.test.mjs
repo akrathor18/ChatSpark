@@ -5,7 +5,8 @@ import { Conversation } from "../dist/models/conversations.model.js";
 import { ConversationMember } from "../dist/models/conversationMembers.model.js";
 import { Message } from "../dist/models/message.model.js";
 import { User } from "../dist/models/user.model.js";
-import { createMessage, deleteMessageForUser, editMessage, getConversationMessages, getMessageInfo, unsendMessage } from "../dist/services/message.service.js";
+import { createMessage, deleteMessageForUser, editMessage, getConversationMessages, getMessageHistory, getMessageInfo, unsendMessage } from "../dist/services/message.service.js";
+import { parseMessagePagination } from "../dist/services/messagePagination.js";
 import { deleteChatForUserService, markAsReadService } from "../dist/services/conversation.service.js";
 import { registerHandlers } from "../dist/socket/handlers.js";
 import { encrypt } from "../dist/utils/encryption.js";
@@ -18,7 +19,11 @@ let memberships, messages, users, conversations;
 
 function matches(row, filter) {
   return Object.entries(filter).every(([key, value]) => {
+    if (key === "$and") return value.every(predicate => matches(row, predicate));
+    if (key === "$or") return value.some(predicate => matches(row, predicate));
     const actual = row[key];
+    if (value?.$lt) return actual instanceof Date ? actual < value.$lt : String(actual) < String(value.$lt);
+    if (value instanceof Date) return actual.getTime() === value.getTime();
     if (value?.$in) return value.$in.some(id => String(id) === String(actual));
     if (value?.$nin) return !actual.some(id => value.$nin.some(excluded => String(excluded) === String(id)));
     if (value && "$ne" in Object(value)) return actual !== value.$ne;
@@ -42,7 +47,14 @@ function fixture(t, model, rows) {
     return found;
   };
   t.mock.method(collection, "findOne", async filter => find(filter)[0] ?? null);
-  t.mock.method(collection, "find", filter => ({ toArray: async () => find(filter) }));
+  t.mock.method(collection, "find", (filter, options = {}) => ({ toArray: async () => {
+    const found = find(filter);
+    if (options.sort?.createdAt === -1) {
+      assert.deepEqual(options.sort, { createdAt: -1, _id: -1 });
+      found.sort((a, b) => b.createdAt - a.createdAt || String(b._id).localeCompare(String(a._id)));
+    }
+    return options.limit ? found.slice(0, options.limit) : found;
+  } }));
   t.mock.method(collection, "insertOne", async row => {
     rows.push(row);
     return { acknowledged: true, insertedId: row._id };
@@ -219,3 +231,83 @@ test("socket handlers use authenticated identity and exclude stale room members"
   assert.equal(messages[0].isUnsent, true);
 });
 
+
+const tie = "2026-12-14T09:15:30.123Z";
+const oid = n => new Types.ObjectId(n.toString(16).padStart(24, "0"));
+const row = (n, options = {}) => ({
+  _id: oid(n), conversationId: chat, senderId: alice, createdAt: new Date(tie),
+  content: encrypt("fixture"), deletedFor: [], status: "sent", ...options,
+});
+const optionsFor = (cursor, limit = "2") => parseMessagePagination({
+  pagination: "cursor", limit, ...(cursor ? { beforeCreatedAt: cursor.createdAt, beforeId: cursor.id } : {}),
+});
+const pageIds = result => result.messages.map(row => String(row._id));
+
+test("compound pagination walks timestamp ties across pages and keeps the lookahead eligible", async () => {
+  messages.splice(0, messages.length, row(1), row(6), row(4), row(3), row(2), row(5));
+  const head = await getMessageHistory(ids.chat, ids.alice, optionsFor());
+  assert.deepEqual(pageIds(head), [String(oid(5)), String(oid(6))]);
+  assert.deepEqual(head.nextCursor, { id: String(oid(5)), createdAt: tie });
+  assert.equal(head.hasMore, true);
+  const [query, opts] = Message.collection.find.mock.calls[0].arguments;
+  assert.equal(String(query.conversationId), ids.chat);
+  assert.equal(opts.limit, 3);
+  const middle = await getMessageHistory(ids.chat, ids.alice, optionsFor(head.nextCursor));
+  assert.deepEqual(pageIds(middle), [String(oid(3)), String(oid(4))]);
+  const tail = await getMessageHistory(ids.chat, ids.alice, optionsFor(middle.nextCursor));
+  assert.deepEqual(pageIds(tail), [String(oid(1)), String(oid(2))]);
+  assert.equal(tail.hasMore, false);
+  assert.equal(tail.nextCursor, null);
+  assert.deepEqual(await getMessageHistory(ids.chat, ids.alice, optionsFor({ createdAt: tie, id: String(oid(1)) })),
+    { messages: [], nextCursor: null, hasMore: false });
+});
+
+test("compound boundary survives deletion and foreign cursors, preserving visibility and replies", async () => {
+  const older = row(1, { createdAt: new Date("2026-12-14T09:15:30.122Z") });
+  messages.splice(0, messages.length, older, row(2), row(3, { deletedFor: [alice] }), row(4),
+    row(5, { replyTo: older._id }), row(8, { conversationId: foreignChat }), row(7, { replyTo: oid(8) }));
+  const head = await getMessageHistory(ids.chat, ids.alice, optionsFor());
+  assert.deepEqual(pageIds(head), [String(oid(5)), String(oid(7))]);
+  assert.equal(String(head.messages[0].replyTo._id), String(older._id));
+  assert.equal(head.messages[1].replyTo, null);
+  messages.splice(messages.findIndex(item => String(item._id) === head.nextCursor.id), 1);
+  messages.push(row(9));
+  const middle = await getMessageHistory(ids.chat, ids.alice, optionsFor(head.nextCursor));
+  assert.deepEqual(pageIds(middle), [String(oid(2)), String(oid(4))]);
+  const tail = await getMessageHistory(ids.chat, ids.alice, optionsFor(middle.nextCursor));
+  assert.deepEqual(pageIds(tail), [String(older._id)]);
+  const foreign = await getMessageHistory(ids.chat, ids.alice, optionsFor({ createdAt: tie, id: String(oid(8)) }));
+  assert.deepEqual(pageIds(foreign), [String(oid(4)), String(oid(7))]);
+  await assert.rejects(getMessageHistory(ids.chat, ids.outsider, optionsFor(head.nextCursor)), { statusCode: 404 });
+  messages.splice(0, messages.length);
+  assert.deepEqual(await getMessageHistory(ids.chat, ids.alice, optionsFor()), { messages: [], hasMore: false, nextCursor: null });
+});
+
+test("lookahead rows are neither populated nor decrypted; legacy service retains an array", async t => {
+  messages.splice(0, messages.length, row(1, { replyTo: oid(1) }), row(2), row(3));
+  const populate = t.mock.method(Message, "populate");
+  assert.deepEqual(pageIds(await getMessageHistory(ids.chat, ids.alice, optionsFor())), [String(oid(2)), String(oid(3))]);
+  assert.deepEqual(populate.mock.calls[0].arguments[0].map(row => String(row._id)).sort(), [String(oid(2)), String(oid(3))]);
+  assert.ok(Array.isArray(await getConversationMessages(ids.chat, ids.alice)));
+});
+
+test("pagination parser rejects invalid, duplicate, partial, mixed and oversized inputs", () => {
+  const valid = { pagination: "cursor", beforeCreatedAt: tie, beforeId: String(oid(1)) };
+  assert.deepEqual(parseMessagePagination({}), { mode: "legacy", limit: 20 });
+  assert.equal(parseMessagePagination(valid).before.createdAt.toISOString(), tie);
+  assert.equal(String(parseMessagePagination(valid).before.id), String(oid(1)));
+  for (const query of [
+    { ...valid, beforeId: "g".repeat(24) }, { ...valid, beforeId: "" },
+    { ...valid, beforeId: undefined }, { ...valid, beforeId: valid.beforeId.repeat(100) },
+    { ...valid, beforeId: [valid.beforeId, valid.beforeId] },
+    { ...valid, beforeCreatedAt: "2026-02-30T00:00:00.000Z" },
+    { ...valid, beforeCreatedAt: "2026-12-14T09:15:30Z" },
+    { ...valid, pagination: undefined }, { ...valid, before: tie },
+    { before: [] }, { before: "" }, { before: "2026-02-30" }, { "beforeId[]": valid.beforeId },
+  ]) assert.throws(() => parseMessagePagination(query), { statusCode: 400, code: "INVALID_MESSAGE_CURSOR" });
+  for (const pagination of ["", "unknown", ["cursor", "cursor"]])
+    assert.throws(() => parseMessagePagination({ pagination }), { statusCode: 400, code: "INVALID_MESSAGE_PAGINATION" });
+  for (const limit of ["0", "51", "-2", "100000", "2.5", "2a", ["20", "20"]])
+    for (const pagination of [undefined, "cursor"])
+      assert.throws(() => parseMessagePagination({ pagination, limit }), { statusCode: 400, code: "INVALID_MESSAGE_LIMIT" });
+});

@@ -44,6 +44,7 @@ export const mapMessages = (messages: any, conversationId: any, currentUserId: s
 
     return {
       id: msg._id?.toString() || msg.id?.toString() || msg.tempId,
+      renderKey: msg.tempId || msg._id?.toString() || msg.id?.toString(),
       content: msg.isUnsent ? "" : (msg.content || ""),
       timestamp: formatMessageTime(createdAt),
       createdAt,

@@ -33,6 +33,20 @@ export default function ChatPage() {
 
   const { messages, fetchMessages } = useMessageStore();
 
+  useEffect(() => {
+    const initial = useConversationStore.getState().selectedConversationId;
+    if (initial) void fetchMessages(initial);
+    const unsubscribe = useConversationStore.subscribe((state, previous) => {
+      if (state.selectedConversationId && state.selectedConversationId !== previous.selectedConversationId) {
+        void fetchMessages(state.selectedConversationId);
+      }
+    });
+    return () => {
+      unsubscribe();
+      useMessageStore.getState().cancelHistory();
+    };
+  }, [fetchMessages]);
+
   // 🔹 Fetch user
   useEffect(() => {
     if (!user) getProfile();
@@ -63,8 +77,7 @@ export default function ChatPage() {
   // 🔹 Handlers
   const handleSelectConversation = useCallback((id: string) => {
     setSelectedConversationId(id);
-    fetchMessages(id);
-  }, [setSelectedConversationId, fetchMessages]);
+  }, [setSelectedConversationId]);
 
   const handleBack = useCallback(() => {
     setSelectedConversationId(null);
@@ -92,9 +105,8 @@ export default function ChatPage() {
   const handleNewChat = useCallback((user: any, conversationId: string) => {
     if (conversationId) {
       setSelectedConversationId(conversationId);
-      fetchMessages(conversationId);
     }
-  }, [setSelectedConversationId, fetchMessages]);
+  }, [setSelectedConversationId]);
 
   // 🔹 Block handlers
   const selectedUserId = useMemo(() => {

@@ -114,3 +114,9 @@ Before changing any of the above patterns, explain the current behavior, the pro
 The session-owned scheduler handles transport and namespace failures. It obtains a fresh ticket for each attempt, defers retry during browser-offline periods, and cancels work on session disposal. A healthy connection has no scheduled probe. Initial deadlines, jitter, and stability windows are defaults pending deployment measurement.
 
 The client guards application emits and removes any packet placed into the namespace buffer during a transport-loss race. Typing signals alone use volatile delivery. A rejected send keeps the draft. A dispatch without confirmation becomes delivery unknown in memory, with no automatic replay. Phase 2D.1 provides no historical mutation replay or durable delivery. Existing avatar, credential, and deployed-browser verification gates still apply.
+
+### Compound history cursor
+
+Use the original creation time and canonical message ID for an exclusive boundary in an authorized conversation. One extra eligible record determines whether another page exists. Appending, editing, deleting, or confirming a displayed row does not redefine the server cursor. The client bounds observations during a request and asks for a safe retry when the bound is exhausted.
+
+Keep the legacy timestamp path during migration. Deterministic traversal runs against changing data and cannot reconcile missed historical mutations. Both account-scoped caching and bounded recovery can reuse the page contract and must decide independently when to invalidate cached data. Nested reply `deletedFor` behavior remains a separate visibility review.

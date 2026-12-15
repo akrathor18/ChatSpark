@@ -5,7 +5,7 @@ import { useState, useRef, useEffect, useCallback } from "react"
 import { ChatWindow as ChatWindowLayout } from "../components/chat-window"
 import { MessageInfoModal } from "../components/message-info-modal"
 import { useConversationStore } from "../store/useConversationStore"
-import { useMessageStore } from "../store/useMessageStore"
+import { INITIAL_HISTORY_INDEX, useMessageStore } from "../store/useMessageStore"
 import { useChatSocket } from "../hooks/useChatSocket"
 import * as messageService from "../services/message.service"
 import { emitSocket, getSocket } from "@/lib/socket"
@@ -13,6 +13,7 @@ import { VirtuosoHandle } from "react-virtuoso"
 import { requestNotificationPermission } from "@/lib/notification"
 
 export interface Message {
+    renderKey?: string
     id: string
     content: string
     timestamp: string
@@ -73,7 +74,8 @@ export function ChatContainer({
     const [infoMessageId, setInfoMessageId] = useState<string | null>(null)
     const [isInfoOpen, setIsInfoOpen] = useState(false)
     const { typingUsers, selectedConversationId, replyingTo, setReplyingTo } = useConversationStore();
-    const { fetchOlderMessages, isLoadingOlder, hasMore, isLoading, removeMessage, updateMessage } = useMessageStore();
+    const { fetchMessages, fetchOlderMessages, history, isLoading, error, removeMessage, updateMessage } = useMessageStore();
+    const pagination = selectedConversationId ? history[selectedConversationId] : undefined;
 
     // Calculate if others are typing
     const isOtherTyping = !!(selectedConversationId && Object.keys(typingUsers[selectedConversationId] || {}).length > 0);
@@ -81,15 +83,18 @@ export function ChatContainer({
     // ── Refs ───────────────────────────────────────────────────────────────────
     const virtuosoRef = useRef<VirtuosoHandle>(null)
     const inputRef = useRef<HTMLTextAreaElement>(null)
+    const followingTail = useRef(true)
+    const trackTail = useCallback((atBottom: boolean) => { followingTail.current = atBottom }, [])
 
     // ── Scroll helper ──────────────────────────────────────────────────────────
     // Uses absolute scrollTo instead of scrollToIndex("LAST"). scrollToIndex("LAST")
     // aligns the last item to the viewport, which ignores the Footer padding and
     // causes the last message to look cut off or touch the input bar directly.
-    const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth", onlyFollowing = false) => {
         // We use a small timeout instead of requestAnimationFrame because Virtuoso
         // needs a moment to render the new item and update its internal scrollHeight.
         sessionTimeout(captureSession(), () => {
+            if (onlyFollowing && !followingTail.current) return
             // Number.MAX_SAFE_INTEGER ensures we hit the absolute bottom of the scroll container
             virtuosoRef.current?.scrollTo({ top: 9999999, behavior })
         }, 100)
@@ -99,15 +104,15 @@ export function ChatContainer({
     // visible. Virtuoso's followOutput only fires on data-array changes, not
     // on Footer height changes, so we must drive this imperatively.
     useEffect(() => {
-        if (isOtherTyping) {
-            scrollToBottom()
+        if (isOtherTyping && followingTail.current) {
+            scrollToBottom("smooth", true)
         }
     }, [isOtherTyping, scrollToBottom])
 
     // Scroll when a new socket message arrives (triggered from page.tsx)
     useEffect(() => {
-        if (newMessageTrigger > 0) {
-            scrollToBottom()
+        if (newMessageTrigger > 0 && followingTail.current) {
+            scrollToBottom("smooth", true)
         }
     }, [newMessageTrigger, scrollToBottom])
 
@@ -268,8 +273,13 @@ export function ChatContainer({
                 onBack={onBack}
                 onDeleteChat={onDeleteChat}
                 onLoadOlder={handleLoadOlder}
-                isLoadingOlder={isLoadingOlder}
-                hasMore={!!(selectedConversationId && hasMore[selectedConversationId])}
+                isLoadingOlder={pagination?.loading === "older"}
+                hasMore={pagination?.hasMore ?? false}
+                olderHistoryError={pagination?.olderError}
+                historyError={error}
+                onRetryHistory={() => { if (selectedConversationId) void fetchMessages(selectedConversationId) }}
+                firstItemIndex={pagination?.firstItemIndex ?? INITIAL_HISTORY_INDEX}
+                onAtBottomChange={trackTail}
                 isLoading={isLoading}
                 isBlockedByMe={isBlockedByMe}
                 isBlockedMe={isBlockedMe}

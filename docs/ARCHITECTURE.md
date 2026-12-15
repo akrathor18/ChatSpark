@@ -137,3 +137,9 @@ Important: the supplied source contains more than one crypto implementation path
 - The current visible session owns one reconnect attempt and one timer. Socket.IO Manager retries are disabled. Retry starts around one second, uses ±25% jitter capped at 30 seconds, and honors longer applicable Retry-After deadlines. Ordinary healthy use generates no periodic probes. A durable eligibility check gates every new attempt.
 - Connectivity is reset when private state is terminated. Hiding a tab keeps the existing lock and teardown behavior. Returning re-verifies identity before obtaining a new ticket. This preserves isolation and can add latency, ticket and database work, presence changes, and gaps in background notifications.
 - Socket connectivity and recovery are independent. Phase 2D.1 leaves recovery pending. Bounded canonical refresh and acknowledged room selection are later increments.
+
+### Message history pagination
+
+The browser selects cursor mode through the existing gateway. The server returns an exclusive boundary from the oldest row it actually returns. The message store owns a cursor and virtual origin per conversation and cancels obsolete reads on selection or generation changes. It merges older pages into current messages and records edits, unsends, receipts, and removals during the request. Local unresolved sends do not participate in cursor calculation.
+
+The virtual origin moves only for newly prepended rows. Live tail updates preserve the anchor while the user reads older history. See [Message history API](MESSAGE_HISTORY_API.md) for the protocol and rollout.

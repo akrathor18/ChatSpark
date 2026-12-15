@@ -65,6 +65,11 @@ interface ChatWindowLayoutProps {
   onLoadOlder?: () => void
   isLoadingOlder?: boolean
   hasMore?: boolean
+  olderHistoryError?: string | null
+  historyError?: string | null
+  onRetryHistory: () => void
+  firstItemIndex: number
+  onAtBottomChange: (atBottom: boolean) => void
   isLoading?: boolean
   isBlockedByMe?: boolean
   isBlockedMe?: boolean
@@ -94,6 +99,11 @@ export function ChatWindow({
   onLoadOlder,
   isLoadingOlder,
   hasMore,
+  olderHistoryError,
+  historyError,
+  onRetryHistory,
+  firstItemIndex,
+  onAtBottomChange,
   isLoading,
   setInputValue,
   isBlockedByMe,
@@ -213,22 +223,29 @@ export function ChatWindow({
       {/* Messages */}
       <div className="flex-1 min-h-0 bg-background/50 relative">
         {messages.length === 0 ? (
-          <NoMessage user={user} onSendMessage={setInputValue} />
+          historyError ? (
+            <div className="grid h-full place-content-center gap-2 text-center text-sm text-muted-foreground">
+              <p role="status">{historyError}</p>
+              <button type="button" className="underline" onClick={onRetryHistory}>Retry loading history</button>
+            </div>
+          ) : <NoMessage user={user} onSendMessage={setInputValue} />
         ) : (
           <Virtuoso
+            key={selectedConversationId}
             ref={virtuosoRef}
             style={{ height: "100%" }}
             data={messages}
+            computeItemKey={(_index, message) => message.renderKey ?? message.id}
             increaseViewportBy={{ top: 300, bottom: 300 }}
             initialTopMostItemIndex={Math.max(0, messages.length - 1)}
             followOutput="smooth"
+            atBottomStateChange={onAtBottomChange}
             alignToBottom
             startReached={() => {
-              onLoadOlder?.();
+              if (hasMore && !isLoadingOlder && !olderHistoryError && !historyError) onLoadOlder?.();
             }}
             itemContent={(index, message) => {
-              const firstIdx = 100000 - messages.length
-              const arrayIndex = index - firstIdx
+              const arrayIndex = index - firstItemIndex
               const prev = messages[arrayIndex - 1]
               const next = messages[arrayIndex + 1]
               const showDateSeparator = isDifferentDay(
@@ -266,6 +283,12 @@ export function ChatWindow({
                       <span>Loading history...</span>
                     </div>
                   )}
+                  {olderHistoryError && !isLoadingOlder && (
+                    <button type="button" className="px-2 text-xs text-muted-foreground underline"
+                      title={olderHistoryError} onClick={onLoadOlder}>
+                      Retry loading older messages
+                    </button>
+                  )}
                 </div>
               ),
               Footer: () => (
@@ -284,7 +307,7 @@ export function ChatWindow({
                 </div>
               ),
             }}
-            firstItemIndex={100000 - messages.length}
+            firstItemIndex={firstItemIndex}
           />
         )}
       </div>

@@ -198,6 +198,7 @@ test("stores retain display strings and reset loading while preserving structure
     });
     assert.equal(useConversationStore.getState().isLoading, false);
     assert.equal(useConversationStore.getState().error, "Server feedback");
+    useConversationStore.setState({ selectedConversationId: "fixture" });
     await useMessageStore.getState().fetchMessages("fixture");
     assert.equal(useMessageStore.getState().isLoading, false);
     assert.equal(useMessageStore.getState().error, "Server feedback");
@@ -468,4 +469,130 @@ test("missing, corrupted, and unsupported durable eligibility never requests pri
         await reconcile();
         assert.equal(read.mock.callCount(), 0);
     } finally { stop(); }
+});
+
+const cursorTime = "2026-12-14T09:15:30.123Z";
+const historyId = n => n.toString(16).padStart(24, "0");
+const historyRow = (n, extra = {}) => ({
+    _id: historyId(n), createdAt: cursorTime, conversationId: "A", content: "fixture", status: "sent", ...extra,
+});
+const historyPage = (rows, hasMore = false) => ({
+    messages: rows,
+    hasMore,
+    nextCursor: hasMore ? { id: rows[0]._id, createdAt: rows[0].createdAt } : null,
+});
+const historyRows = (start, end) => Array.from({ length: end - start + 1 }, (_, index) => historyRow(start + index));
+const getHistory = () => useMessageStore.getState();
+const selectHistory = id => useConversationStore.setState({ selectedConversationId: id });
+const historyResponse = (data, config) => ({ data, config, status: 200, headers: new AxiosHeaders() });
+const mockHistoryAdapter = (t, impl) => (api.defaults.adapter = t.mock.fn(impl));
+
+test("cursor pagination merges current live state, observations and optimistic confirmations", async t => {
+    selectHistory("A");
+    const initial = historyRows(101, 150);
+    let release;
+    const http = mockHistoryAdapter(t, async config => {
+        assert.equal(config.params.pagination, "cursor");
+        if (!config.params.beforeId) return historyResponse(historyPage(initial, true), config);
+        assert.equal(config.params.beforeId, historyId(101));
+        assert.equal(config.params.beforeCreatedAt, cursorTime);
+        return new Promise(resolve => { release = page => resolve(historyResponse(page, config)); });
+    });
+    await getHistory().fetchMessages("A");
+    assert.equal(getHistory().history.A.nextCursor.id, historyId(101));
+    getHistory().addMessage({ conversationId: "A", tempId: "pending", status: "unknown" });
+    getHistory().addMessage({ conversationId: "A", tempId: "confirmed", status: "sending" });
+    const older = getHistory().fetchOlderMessages("A");
+    await new Promise(resolve => setImmediate(resolve));
+    await getHistory().fetchOlderMessages("A");
+    assert.equal(http.mock.callCount(), 2);
+    getHistory().addMessage(historyRow(164));
+    getHistory().addMessage(historyRow(165, { tempId: "confirmed" }));
+    getHistory().addMessage(historyRow(65, { content: "known live revision" }));
+    getHistory().updateMessage("A", historyId(52), { content: "edited", isEdited: true });
+    getHistory().updateMessage("A", historyId(53), { status: "read" });
+    getHistory().markAsUnsent("A", historyId(54));
+    getHistory().removeMessage("A", historyId(55));
+    const start = getHistory().history.A.firstItemIndex;
+    release(historyPage(historyRows(51, 100), true));
+    await older;
+    const rows = getHistory().messages.A;
+    const byId = n => rows.find(row => row._id === historyId(n));
+    assert.equal(rows.filter(row => row._id === historyId(65)).length, 1);
+    assert.equal(byId(65).content, "known live revision");
+    assert.equal(byId(52).content, "edited");
+    assert.equal(byId(53).status, "read");
+    assert.equal(byId(54).isUnsent, true);
+    assert.equal(byId(55), undefined);
+    assert.ok(byId(164));
+    assert.equal(byId(165).tempId, "confirmed");
+    assert.equal(rows.find(row => row.tempId === "pending").status, "unknown");
+    assert.equal(getHistory().history.A.nextCursor.id, historyId(51));
+    assert.equal(getHistory().history.A.firstItemIndex, start - 48);
+    getHistory().addMessage(historyRow(166));
+    assert.equal(getHistory().history.A.firstItemIndex, start - 48);
+    http.mock.mockImplementation(async config => {
+        assert.equal(config.params.beforeId, historyId(51));
+        return historyResponse(historyPage([]), config);
+    });
+    await getHistory().fetchOlderMessages("A");
+    assert.equal(getHistory().history.A.nextCursor, null);
+    assert.equal(getHistory().history.A.hasMore, false);
+});
+
+test("older-page errors retry the same cursor and definitive access errors clear only its history", async t => {
+    selectHistory("A");
+    const http = mockHistoryAdapter(t, async config =>
+        historyResponse(historyPage(historyRows(101, 150), true), config));
+    await getHistory().fetchMessages("A");
+    const cursor = getHistory().history.A.nextCursor;
+    http.mock.mockImplementation(async () => { throw httpFailure(503, { message: "Unavailable" }); });
+    await getHistory().fetchOlderMessages("A");
+    assert.deepEqual(getHistory().history.A.nextCursor, cursor);
+    assert.equal(getHistory().history.A.olderError, "Unavailable");
+    http.mock.mockImplementation(async config => {
+        assert.equal(config.params.beforeId, cursor.id);
+        return historyResponse([], config);
+    });
+    await getHistory().fetchOlderMessages("A");
+    assert.match(getHistory().history.A.olderError, /invalid message history/);
+    assert.deepEqual(getHistory().history.A.nextCursor, cursor);
+    http.mock.mockImplementation(async () => { throw httpFailure(404, { message: "Conversation not found" }); });
+    await getHistory().fetchOlderMessages("A");
+    assert.equal(getHistory().history.A, undefined);
+    assert.equal(getHistory().messages.A, undefined);
+    assert.equal(sessionStore.getState().status, "active");
+});
+
+test("A to B to A and account replacement abort stale reads without clearing newer loading state", async t => {
+    const pending = [];
+    mockHistoryAdapter(t, config => new Promise(resolve => pending.push({ config, resolve })));
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    selectHistory("A");
+    const first = getHistory().fetchMessages("A");
+    await flush();
+    selectHistory("B");
+    selectHistory("A");
+    const replacement = getHistory().fetchMessages("A");
+    await flush();
+    assert.equal(pending[0].config.signal.aborted, true);
+    pending[0].resolve(historyResponse(historyPage([historyRow(1)]), pending[0].config));
+    await first;
+    assert.equal(getHistory().history.A.loading, "initial");
+    assert.equal(getHistory().error, null);
+    terminateSession();
+    activateFixture();
+    sessionStore.setState({ accountId: "abcdefabcdefabcdefabcdef" });
+    selectHistory("A");
+    const newAccount = getHistory().fetchMessages("A");
+    await flush();
+    assert.equal(pending[1].config.signal.aborted, true);
+    pending[1].resolve(historyResponse(historyPage([historyRow(2)]), pending[1].config));
+    await replacement;
+    assert.equal(getHistory().history.A.loading, "initial");
+    pending[2].resolve(historyResponse(historyPage([historyRow(3)]), pending[2].config));
+    await newAccount;
+    assert.deepEqual(getHistory().messages.A.map(row => row._id), [historyId(3)]);
+    assert.equal(getHistory().history.A.loading, null);
+    assert.equal(getHistory().error, null);
 });
