@@ -596,3 +596,20 @@ test("A to B to A and account replacement abort stale reads without clearing new
     assert.equal(getHistory().history.A.loading, null);
     assert.equal(getHistory().error, null);
 });
+test("private deletion removes local reply previews and suppresses stale previews from in-flight history", async t => {
+    selectHistory("A");
+    const target = historyRow(100);
+    const reply = { _id: target._id, content: "private fixture" };
+    let release;
+    mockHistoryAdapter(t, async config => config.params.beforeId
+        ? new Promise(resolve => { release = page => resolve(historyResponse(page, config)); })
+        : historyResponse(historyPage([target, historyRow(101, { replyTo: reply }), ...historyRows(102, 149)], true), config));
+    await getHistory().fetchMessages("A");
+    const older = getHistory().fetchOlderMessages("A");
+    await new Promise(resolve => setImmediate(resolve));
+    getHistory().removeMessage("A", target._id);
+    release(historyPage([historyRow(50, { replyTo: reply })]));
+    await older;
+    assert.deepEqual(getHistory().messages.A.filter(row => row.replyTo === null).map(row => [row._id, row.replyTo]),
+        [[historyId(50), null], [historyId(101), null]]);
+});

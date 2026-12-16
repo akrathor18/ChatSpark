@@ -43,6 +43,25 @@ export function emitSocket<Event extends keyof EventPayloads>(socket: Socket | n
     return false;
 }
 
+type RoomReply = { ok: boolean; code?: string; retryAfterMs?: number; users?: string[] };
+
+export async function acknowledgeRoom(socket: Socket, scope: SessionScope, event: "register_user" | "get_online_users" | "set_active_conversation",
+    payload?: { conversationId: string | null }): Promise<RoomReply> {
+    const epoch = connectivityStore.getState().connectionEpoch;
+    const current = () => owned?.socket === socket && socket.connected && permitsSocketWork(scope) &&
+        connectivityStore.getState().connectionEpoch === epoch;
+    if (!current()) throw new Error("Socket owner changed");
+    const buffered = socket.sendBuffer.length;
+    const reply = socket.timeout(3000).emitWithAck(event, ...(payload === undefined ? [] : [payload]));
+    if (socket.sendBuffer.length > buffered) socket.sendBuffer.splice(buffered);
+    const result: unknown = await reply;
+    if (!current()) throw new Error("Socket owner changed");
+    if (!result || typeof result !== "object" || !("ok" in result) || typeof result.ok !== "boolean") {
+        throw new Error("Invalid room acknowledgment");
+    }
+    return result as RoomReply;
+}
+
 function connectWithTicket(socket: Socket, ticket: string, signal: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
         if (signal.aborted) { reject(signal.reason); return; }
@@ -128,8 +147,13 @@ export function getSocket(scope = captureSession()) {
         connectivityStore.setState(state => ({
             connectionEpoch: state.connectionEpoch + 1, lastSocketSuccess: Date.now(), recovery: "pending",
         }));
-        emitSocket(socket, scope, "register_user");
-        emitSocket(socket, scope, "get_online_users");
+        void acknowledgeRoom(socket, scope, "register_user").then(async registration => {
+            if (!registration.ok) return;
+            const snapshot = await acknowledgeRoom(socket, scope, "get_online_users");
+            if (snapshot.ok && Array.isArray(snapshot.users) && snapshot.users.every(id => typeof id === "string")) {
+                for (const listener of socket.listeners("online_users")) listener(snapshot.users);
+            }
+        }).catch(() => { /* A timed-out registration cannot establish readiness. */ });
     });
     socket.on("disconnect", () => {
         discardBuffers(socket);

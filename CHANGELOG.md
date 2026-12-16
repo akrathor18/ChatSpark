@@ -19,6 +19,7 @@ in this file.
 - Debounce username availability checks and cancel superseded requests in profile and onboarding.
 
 ### Security
+- Allowlist message and reply fields, enforce viewer-specific reply visibility in REST and socket payloads, and resolve conversation previews from visible canonical messages.
 - Persist local sign-out across tabs and browser restarts, require verified credential issuance for private requests, and serve identity-free protected route shells.
 - Isolate private browser state by verified account and session generation, and enforce the issuing session lifetime on sockets.
 - Keep backend JWTs out of browser auth responses and redirect URLs using a same-origin gateway and server-set session cookies.

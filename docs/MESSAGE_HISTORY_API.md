@@ -27,8 +27,14 @@ Deploy the compatible backend before the cursor-mode frontend. Legacy requests w
 
 Coordinate approved index provisioning before production rollout. The application does not provision the compound index at startup. See [Database schema](DATABASE_SCHEMA.md).
 
-Pagination traverses changing data in deterministic order. It supplies neither a transactionally consistent snapshot nor a historical mutation feed. Reply population retains the same-conversation restriction. The existing nested reply `deletedFor` semantics remain a separate visibility review item.
+Pagination traverses changing data in deterministic order. It supplies neither a transactionally consistent snapshot nor a historical mutation feed. Reply population retains the same-conversation restriction. Populated replies also require visibility for the authenticated viewer.
 
 ## Local browser verification
 
 Build the client, set `CHROME_PATH` to an installed Chromium executable and set `CHATSPARK_HISTORY_BROWSER=1`. From `client/`, run `node test/browser-session.integration.mjs`. The history fixture uses the built client, browser virtualization, and a loopback socket. It supplies disposable session and history responses. It does not exercise production credentials or MongoDB.
+
+## Browser-facing message fields
+
+The message DTO returns `_id` and `conversationId` for identity, ordering and routing, `senderId` for attribution, and plaintext `content` for display. It returns `status` for persisted delivery/read state, `isEdited`, `editedAt` and `isUnsent` for mutation state, and `createdAt` and `updatedAt` for timing. Message info may populate the sender with ID, name and avatar. The optional socket confirmation correlation field is `tempId`.
+
+A visible `replyTo` contains only `_id`, `senderId`, `content` and `isUnsent`. Missing, foreign and viewer-hidden targets yield `null`; visible unsent targets have empty content. A hidden parent is excluded from history and message info returns 404. Missing, foreign and viewer-hidden targets for a new reply receive the same rejection. Stored relationships and deletion lists remain internal. Both history envelopes and cursor boundaries are unchanged.

@@ -2,7 +2,8 @@ import type { NextFunction, Request, Response } from "express";
 import { parseMessagePagination } from "../services/messagePagination.js";
 import { AppError } from "../utils/AppError.js";
 import { getConversationMemberIds, requireObjectId } from "../services/conversationAuthorization.service.js";
-import { getConversationRecipientRooms } from "../socket/conversationRecipients.js";
+import { messageDto } from "../utils/messageDto.js";
+import { emitMessageToViewers } from "../socket/conversationRecipients.js";
 import * as messageService from "../services/message.service.js";
 import { io } from "../index.js";
 
@@ -25,7 +26,7 @@ export const sendMessage = async (req: Request, res: Response) => {
       replyTo,
     });
 
-    res.status(201).json({ message, restoredChat });
+    res.status(201).json({ message: await messageService.serializeForViewer(message, userId), restoredChat });
 
   } catch (error) {
     respondWithMessageError(res, error, "Failed to send message");
@@ -116,7 +117,7 @@ export const editMessage = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Message content cannot be empty" });
     }
 
-    const updatedMessage = await messageService.editMessage(
+    const updatedMessage = await messageService.editMessageRecord(
       messageId,
       userId,
       content.trim()
@@ -124,12 +125,8 @@ export const editMessage = async (req: Request, res: Response) => {
 
     const conversationId = updatedMessage.conversationId.toString();
     const memberIds = await getConversationMemberIds(conversationId);
-    const recipients = await getConversationRecipientRooms(io, conversationId, memberIds);
-    if (recipients.length) {
-      io.to(recipients).emit("message_edited", { message: updatedMessage });
-    }
-
-    return res.json({ success: true, message: updatedMessage });
+    await emitMessageToViewers(io, updatedMessage, memberIds, "message_edited");
+    return res.json({ success: true, message: messageDto(updatedMessage, userId) });
   } catch (error) {
     return respondWithMessageError(res, error, "Failed to edit message");
   }

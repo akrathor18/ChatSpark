@@ -1,10 +1,17 @@
 # ChatSpark project memory
 
+## Message serialization security remediation during Phase 2D.3
+
+- REST and socket message projections allowlist public fields. Full document serialization previously exposed private deletion IDs, and nested message info could expose encryption envelopes. Same-conversation replies hidden from a viewer now resolve to null. Hidden targets cannot be used for new replies. Socket recipients are grouped by visibility. The sender's canonical confirmation keeps its tempId.
+- Conversation summaries batch-read the canonical last message and enforce viewer, conversation and unsent visibility. The stored preview could previously expose withdrawn or stale text. No migration or production changes. Receipt, unread and pagination semantics continue to use existing rules.
+- 42 client and 27 server Node regressions passed, including 14 focused authorization/pagination/serialization tests. Both builds, standalone TypeScript and focused frontend lint passed (3 existing warnings). Socket transport coverage uses loopback and mocked database I/O. The new visibility regressions use mocked collection I/O. The built protected-shell test and Chromium cross-tab fixture passed. The Chromium history fixture reached a locked /chat shell and failed before testing the scroll anchor. Live MongoDB and real-browser message visibility remain unverified.
+- Visibility reads and packet delivery are separate operations. Concurrent deletion can race with an already prepared response. The partial Phase 2D.3 room work remains in the working tree; authoritative recovery is paused for review. Existing deployment and integration blockers below still apply.
+
 ## Phase 2D.2 — compound message history pagination
 
 - Cursor mode returns `{ messages, nextCursor, hasMore }` using an exclusive `(createdAt, _id)` boundary and a trimmed lookahead. Legacy timestamp mode retains its array and collision limitation. Both modes cap requests at 50.
 - The message store scopes cursor, cancellation, and prepend offsets to the selected conversation and current session. It preserves live changes, unresolved sends and confirmed local removals while older pages are in flight.
-- The compound index is documented for explicit provisioning. No production index or data changed. Disposable MongoDB query-plan verification remains pending. Nested reply `deletedFor` behavior remains a separate visibility review.
+- The compound index is documented for explicit provisioning. No production index or data changed. Disposable MongoDB query-plan verification remains pending. Per-viewer nested reply visibility was subsequently addressed in the message serialization remediation.
 - Verified: 41 client and 22 server Node tests, both production builds and standalone TypeScript checks, focused lint with 11 existing warnings and zero errors. Preserve all deployment blockers below. Review 2D.2 before beginning 2D.3.
 
 ## Phase 2D.1 — connectivity and reconnection

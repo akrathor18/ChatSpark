@@ -143,3 +143,7 @@ Important: the supplied source contains more than one crypto implementation path
 The browser selects cursor mode through the existing gateway. The server returns an exclusive boundary from the oldest row it actually returns. The message store owns a cursor and virtual origin per conversation and cancels obsolete reads on selection or generation changes. It merges older pages into current messages and records edits, unsends, receipts, and removals during the request. Local unresolved sends do not participate in cursor calculation.
 
 The virtual origin moves only for newly prepended rows. Live tail updates preserve the anchor while the user reads older history. See [Message history API](MESSAGE_HISTORY_API.md) for the protocol and rollout.
+
+### Message and summary reads
+
+REST history batches reply population after trimming the pagination lookahead. REST writes and info project explicit message DTOs for the authenticated viewer. Conversation-list summaries use one additional projected message query per nonempty batch of canonical IDs, including a same-conversation check before decrypting the visible text. Existing-conversation lookup uses the same reader. Pagination, conversation ordering, unread counting and stored previews are unchanged. These query counts describe the implementation; production latency has not been measured.

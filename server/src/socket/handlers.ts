@@ -1,75 +1,17 @@
 import { Server, Socket } from "socket.io";
 import { createMessage, unsendMessage } from "../services/message.service.js";
 import { getConversationMemberIds, requireConversationAccess, requireObjectId } from "../services/conversationAuthorization.service.js";
+import { isBlockedService } from "../services/block.service.js";
 import { AppError } from "../utils/AppError.js";
-import { getConversationRecipientRooms } from "./conversationRecipients.js";
+import { emitMessageToViewers, getConversationRecipientRooms } from "./conversationRecipients.js";
 import { Message } from "../models/message.model.js";
 import { User } from "../models/user.model.js";
-import { decrypt } from "../utils/encryption.js";
+import { replyPopulation } from "../utils/messageDto.js";
 import {
   sendMessageThrottle,
   typingThrottle,
   registerUserThrottle,
 } from "./rateLimiter.socket.js";
-
-/**
- * Decrypts the content field of a raw Mongoose message object before it is
- * emitted over the socket.  Returns the same object with content as a string.
- */
-function decryptForEmit(msg: any): any {
-  if (msg.isUnsent) return { ...msg, content: "" };
-  try {
-    const c = msg.content;
-    if (!c || typeof c === "string") return msg;
-    if (!c.cipherText || !c.iv || !c.authTag) return { ...msg, content: "" };
-    return { ...msg, content: decrypt(c.cipherText, c.iv, c.authTag) };
-  } catch {
-    return { ...msg, content: "[Decryption error]" };
-  }
-}
-
-/**
- * Decrypts top-level content AND the nested replyTo.content so the client
- * always receives fully-populated, plain-text reply previews — no page
- * refresh needed.
- */
-function decryptForEmitFull(msg: any): any {
-  let result = decryptForEmit(msg);
-
-  if (result.replyTo && !result.replyTo.isUnsent) {
-    const rt = result.replyTo;
-    try {
-      // rt.content is the encrypted sub-document when populated from MongoDB
-      if (rt.content && typeof rt.content === "object" && rt.content.cipherText) {
-        const { cipherText, iv, authTag } = rt.content;
-        result = {
-          ...result,
-          replyTo: {
-            ...rt,
-            content: decrypt(cipherText, iv, authTag),
-            senderName: rt.senderId?.name ?? undefined,
-          },
-        };
-      } else if (typeof rt.content === "string") {
-        // Already decrypted or plain (e.g. optimistic round-trip)
-        result = {
-          ...result,
-          replyTo: {
-            ...rt,
-            senderName: rt.senderId?.name ?? undefined,
-          },
-        };
-      }
-    } catch {
-      result = {
-        ...result,
-        replyTo: { ...rt, content: "[Decryption error]" },
-      };
-    }
-  }
-
-  return result;
-}
 
 interface OnlineUser {
   sockets: Set<string>;
@@ -81,59 +23,135 @@ const onlineUsers = new Map<string, OnlineUser>();
 
 export const registerHandlers = (io: Server, socket: Socket) => {
 
-  //  Register user room for personal notifications
-  socket.on("register_user", async () => {
-    // Throttle: max 3 register_user calls per 60s per socket
-    if (registerUserThrottle.isThrottled(socket.id)) {
-      socket.emit("rate_limited", {
-        event: "register_user",
-        retryAfter: registerUserThrottle.retryAfterMs(socket.id),
-      });
-      return;
-    }
+  type Registration = { ok: true } | { ok: false; code: "SESSION_INVALID" | "TEMPORARY_UNAVAILABLE" }
+    | { ok: false; code: "RATE_LIMITED"; retryAfterMs: number };
+  let registered = false;
+  let registration: Promise<Registration> | undefined;
+  const valid = () => socket.connected && Date.now() < socket.data.sessionExpiresAt;
+
+  async function enroll(): Promise<Registration> {
     const userId = socket.data.userId as string;
-
-    if (!userId) {
-      socket.disconnect();
-      return;
+    if (!userId || !valid()) return { ok: false, code: "SESSION_INVALID" };
+    if (registerUserThrottle.isThrottled(socket.id)) {
+      const retryAfterMs = registerUserThrottle.retryAfterMs(socket.id);
+      socket.emit("rate_limited", { event: "register_user", retryAfter: retryAfterMs });
+      return { ok: false, code: "RATE_LIMITED", retryAfterMs };
     }
-
-    socket.join(`user_${userId}`);
-    console.log(`Socket ${socket.id} registered to user_${userId}`);
-
-    // Fetch user privacy settings
     const user = await User.findById(userId).select("privacySettings");
+    if (!user || !valid()) return { ok: false, code: "SESSION_INVALID" };
     const privacy = {
-      showOnlineStatus: user?.privacySettings?.showOnlineStatus !== false,
-      readReceipts: user?.privacySettings?.readReceipts !== false,
+      showOnlineStatus: user.privacySettings?.showOnlineStatus !== false,
+      readReceipts: user.privacySettings?.readReceipts !== false,
     };
-
-    //  Track multiple sockets
-    const isFirstConnection = !onlineUsers.has(userId);
-
-    if (!onlineUsers.has(userId)) {
-      onlineUsers.set(userId, {
-        sockets: new Set(),
-        ...privacy,
-      });
+    const room = `user_${userId}`;
+    await socket.join(room);
+    if (!valid()) {
+      await socket.leave(room);
+      return { ok: false, code: "SESSION_INVALID" };
     }
-
-    onlineUsers.get(userId)!.sockets.add(socket.id);
-    socket.data.userId = userId;
+    const previous = onlineUsers.get(userId);
+    const sockets = previous?.sockets ?? new Set<string>();
+    sockets.add(socket.id);
+    onlineUsers.set(userId, { sockets, ...privacy });
     socket.data.privacy = privacy;
+    registered = true;
+    if (!previous && privacy.showOnlineStatus) {
+      for (const [id, other] of onlineUsers) {
+        if (id !== userId && other.showOnlineStatus) io.to(`user_${id}`).emit("user_online", { userId });
+      }
+    }
+    return { ok: true };
+  }
 
-    if (isFirstConnection && privacy.showOnlineStatus) {
-      // Broadcast to others who have status enabled
-      const publicUsers = Array.from(onlineUsers.entries())
-        .filter(([id, data]) => id !== userId && data.showOnlineStatus)
-        .map(([id]) => id);
+  socket.on("register_user", async (ack?: (result: Registration) => void) => {
+    let result: Registration;
+    if (!valid()) result = { ok: false, code: "SESSION_INVALID" };
+    else if (registered) result = { ok: true };
+    else {
+      registration ??= enroll().catch((): Registration => ({ ok: false, code: "TEMPORARY_UNAVAILABLE" }))
+        .finally(() => { registration = undefined; });
+      result = await registration;
+    }
+    if (typeof ack === "function") ack(valid() ? result : { ok: false, code: "SESSION_INVALID" });
+  });
 
-      publicUsers.forEach(id => {
-        io.to(`user_${id}`).emit("user_online", { userId });
-      });
+  // A single worker owns adapter operations. New selections replace the queued intent.
+  type SelectionReply = { ok: true; conversationId: string | null; canSend: boolean }
+    | { ok: false; code: string };
+  type Intent = { id: string | null; revision: number; result: Promise<SelectionReply>;
+    finish: (reply: SelectionReply) => void };
+  let revision = 0;
+  let pending: Intent | undefined;
+  let running: Intent | undefined;
+  let activeRoom: string | null = null;
+  async function applySelection(intent: Intent): Promise<SelectionReply> {
+    const current = () => valid() && intent.revision === revision;
+    const superseded = { ok: false, code: "SUPERSEDED" } as const;
+    if (activeRoom && activeRoom !== intent.id) {
+      await socket.leave(activeRoom);
+      activeRoom = null;
+    }
+    if (!current()) return superseded;
+    if (!intent.id) return { ok: true, conversationId: null, canSend: false };
+    const userId = socket.data.userId as string;
+    const conversation = await requireConversationAccess(intent.id, userId);
+    const room = conversation._id.toString();
+    if (!current()) return superseded;
+    const participants = await getConversationMemberIds(room);
+    if (!participants.delete(userId)) return { ok: false, code: "UNAVAILABLE" };
+    let canSend = true;
+    for (const peer of participants) {
+      const policy = await isBlockedService(userId, peer);
+      if (policy.blockedByA || policy.blockedByB) { canSend = false; break; }
+    }
+    if (!current()) return superseded;
+    await socket.join(room);
+    if (!current()) {
+      await socket.leave(room);
+      activeRoom = null;
+      return superseded;
+    }
+    activeRoom = room;
+    return { ok: true, conversationId: room, canSend };
+  }
+  async function drainSelections() {
+    while (pending) {
+      const intent = pending;
+      pending = undefined;
+      running = intent;
+      try {
+        intent.finish(await applySelection(intent));
+      } catch (error) {
+        if (activeRoom === intent.id && activeRoom) {
+          await socket.leave(activeRoom);
+          activeRoom = null;
+        }
+        intent.finish({ ok: false, code: error instanceof AppError && error.statusCode === 404
+          ? "UNAVAILABLE" : "TEMPORARY_UNAVAILABLE" });
+      } finally { running = undefined; }
     }
   }
-  );
+  socket.on("set_active_conversation", async (payload: unknown, ack: unknown) => {
+    if (typeof ack !== "function") return;
+    if (!registered || !valid()) { ack({ ok: false, code: "TEMPORARY_UNAVAILABLE" }); return; }
+    if (!payload || typeof payload !== "object" || !("conversationId" in payload)) {
+      ack({ ok: false, code: "INVALID_SELECTION" }); return;
+    }
+    let id: string | null;
+    try { id = payload.conversationId === null ? null : requireObjectId(payload.conversationId, "conversation"); }
+    catch { ack({ ok: false, code: "INVALID_SELECTION" }); return; }
+    let intent = pending ?? running;
+    if (!intent || intent.id !== id || intent.revision !== revision) {
+      pending?.finish({ ok: false, code: "SUPERSEDED" });
+      let finish!: Intent["finish"];
+      const result = new Promise<SelectionReply>(resolve => { finish = resolve; });
+      intent = { id, revision: ++revision, result, finish };
+      pending = intent;
+      if (!running) void drainSelections();
+    }
+    const result = await intent.result;
+    if (valid()) ack(intent.revision === revision ? result : { ok: false, code: "SUPERSEDED" });
+  });
 
   //  Join conversation room
   socket.on("join_conversation", async (conversationId: string) => {
@@ -167,7 +185,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
         throw new AppError("Invalid message content", 400);
       }
 
-      const { message, restoredChat, memberIds } = await createMessage({
+      const { message, restoredChat } = await createMessage({
         conversationId: data?.conversationId,
         senderId,
         content,
@@ -175,17 +193,11 @@ export const registerHandlers = (io: Server, socket: Socket) => {
       });
       const conversationId = message.conversationId.toString();
 
-      await message.populate({
-        path: "replyTo",
-        match: { conversationId },
-        select: "content senderId isUnsent",
-        populate: { path: "senderId", select: "name" },
-      });
-      const finalMessage = decryptForEmitFull({ ...message.toObject(), tempId });
-
-      const otherMemberIds = [...memberIds].filter(id => id !== senderId);
-      const recipients = await getConversationRecipientRooms(io, conversationId, memberIds, otherMemberIds);
-      if (recipients.length) io.to(recipients).emit("receive_message", finalMessage);
+      const current = await Message.findById(message._id);
+      if (!current) return;
+      await current.populate(replyPopulation(current.conversationId));
+      const memberIds = await getConversationMemberIds(conversationId);
+      await emitMessageToViewers(io, current, memberIds, "receive_message", socket, tempId);
 
       if (restoredChat) {
         io.to([...memberIds].map(id => `user_${id}`)).emit("chatRestored", { conversationId });
@@ -344,21 +356,18 @@ export const registerHandlers = (io: Server, socket: Socket) => {
     }
   });
 
-  socket.on("get_online_users", () => {
-    const userId = socket.data.userId;
-    const privacy = socket.data.privacy;
-
-    if (!userId || !privacy?.showOnlineStatus) {
-      socket.emit("online_users", []);
+  socket.on("get_online_users", async (ack?: (result: unknown) => void) => {
+    if (registration) await registration;
+    if (!registered || !valid()) {
+      if (typeof ack === "function") ack({ ok: false, code: "TEMPORARY_UNAVAILABLE" });
+      else socket.emit("online_users", []);
       return;
     }
-
-    // Only return users who also have status enabled
-    const publicUsers = Array.from(onlineUsers.entries())
-      .filter(([id, data]) => data.showOnlineStatus)
-      .map(([id]) => id);
-
-    socket.emit("online_users", publicUsers);
+    const users = socket.data.privacy?.showOnlineStatus
+      ? Array.from(onlineUsers).filter(([, data]) => data.showOnlineStatus).map(([id]) => id)
+      : [];
+    if (typeof ack === "function") ack({ ok: true, users });
+    else socket.emit("online_users", users);
   });
 
   const emitTyping = async (event: "typing" | "stop_typing", data: { conversationId?: unknown }) => {

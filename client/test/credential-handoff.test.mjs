@@ -457,6 +457,13 @@ test("socket owner coalesces startup, drops buffered writes and honors disconnec
                 this.connected = false;
                 EventEmitter.prototype.emit.call(this, "disconnect", "io server disconnect");
             },
+            timeout(ms) {
+                assert.equal(ms, 3000);
+                return { emitWithAck: async event => {
+                    sent.push(event);
+                    return event === "get_online_users" ? { ok: true, users: [] } : { ok: true };
+                } };
+            },
             emit(event, ...args) {
                 if (race || !this.connected) this.sendBuffer.push([event, ...args]);
                 else sent.push(event);

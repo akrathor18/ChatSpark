@@ -6,40 +6,9 @@ import { AppError } from "../utils/AppError.js";
 import { Types, type QueryFilter } from "mongoose";
 import type { IMessage } from "../models/message.model.js";
 import type { MessagePagination } from "./messagePagination.js";
-import {
-  encrypt,
-  decrypt,
-  encryptToJson,
-} from "../utils/encryption.js";
+import { encrypt, encryptToJson } from "../utils/encryption.js";
 
-// ─── Shared helper ─────────────────────────────────────────────────────────
-
-/**
- * Decrypts a message's content field in place, returning a plain object
- * where `content` is a string.  Unsent messages are returned unchanged
- * (their content is already an empty sentinel).
- */
-function decryptMessageContent(msg: any): any {
-  if (msg.isUnsent) {
-    return { ...msg, content: "" };
-  }
-
-  try {
-    const { cipherText, iv, authTag } = msg.content ?? {};
-
-    // Handle optimistic / in-transit messages that already carry a string
-    if (typeof msg.content === "string") return msg;
-
-    // Empty sentinel (should not normally reach the client, but guard anyway)
-    if (!cipherText || !iv || !authTag) return { ...msg, content: "" };
-
-    return { ...msg, content: decrypt(cipherText, iv, authTag) };
-  } catch {
-    return { ...msg, content: "[Decryption error]" };
-  }
-}
-
-// ─── Service functions ──────────────────────────────────────────────────────
+import { messageDto, replyPopulation } from "../utils/messageDto.js";
 
 async function requireMessageAccess(messageId: unknown, userId: string) {
   const message = await Message.findById(requireObjectId(messageId, "message"));
@@ -48,9 +17,9 @@ async function requireMessageAccess(messageId: unknown, userId: string) {
   return message;
 }
 
-async function getVisibleReplyId(conversationId: string, replyTo: unknown) {
+async function getVisibleReplyId(conversationId: string, replyTo: unknown, viewer: string) {
   if (!replyTo) return null;
-  const reply = await Message.exists({ _id: replyTo, conversationId });
+  const reply = await Message.exists({ _id: replyTo, conversationId, deletedFor: { $nin: [new Types.ObjectId(viewer)] } });
   return reply?._id ?? null;
 }
 
@@ -72,7 +41,7 @@ export const createMessage = async ({
 
   if (replyTo !== undefined && replyTo !== null) {
     replyTo = requireObjectId(replyTo, "reply message");
-    if (!await getVisibleReplyId(conversationId, replyTo)) {
+    if (!await getVisibleReplyId(conversationId, replyTo, senderId)) {
       throw new AppError("Reply message not found", 404);
     }
   }
@@ -143,39 +112,8 @@ export async function getMessageHistory(conversationId: string, userId: string, 
   const boundary = retained.at(-1);
   const nextCursor = hasMore && boundary
     ? { createdAt: boundary.createdAt.toISOString(), id: boundary._id.toHexString() } : null;
-  if (retained.length) await Message.populate(retained, {
-      path: "replyTo",
-      match: { conversationId: conversation._id },
-      select: "content senderId isUnsent",
-      populate: {
-        path: "senderId",
-        select: "name",
-      },
-    });
-
-  // Decrypt and serialize for the client
-  const messages = retained.reverse().map((msg) => {
-    const plain = msg.toObject();
-    const decrypted = decryptMessageContent(plain);
-
-    // Decrypt the nested replyTo.content if present
-    if (decrypted.replyTo && !decrypted.replyTo.isUnsent) {
-      try {
-        const rt = decrypted.replyTo;
-        if (rt.content && typeof rt.content === "object") {
-          const { cipherText, iv, authTag } = rt.content;
-          decrypted.replyTo = {
-            ...rt,
-            content: decrypt(cipherText, iv, authTag),
-          };
-        }
-      } catch {
-        decrypted.replyTo = { ...decrypted.replyTo, content: "[Decryption error]" };
-      }
-    }
-
-    return decrypted;
-  });
+  if (retained.length) await Message.populate(retained, replyPopulation(conversation._id, userId));
+  const messages = retained.reverse().map(message => messageDto(message, userId));
   return { messages, nextCursor, hasMore };
 }
 
@@ -198,18 +136,15 @@ export const unsendMessage = async (
     throw new AppError("Message already unsent", 400);
   }
 
-  const replyTo = socketConversationId === undefined
-    ? await getVisibleReplyId(conversationId, message.replyTo)
-    : null;
+  if (message.deletedFor.some(id => String(id) === userId)) throw new AppError("Message not found", 404);
   const updated = await Message.findOneAndUpdate(
     { _id: message._id, conversationId, senderId: userId, isUnsent: { $ne: true } },
     { $set: { isUnsent: true, content: { cipherText: "", iv: "", authTag: "" } } },
     { new: true }
   );
   if (!updated) throw new AppError("Message not found", 404);
-  // Filter the REST response without changing the stored reply reference.
-  if (socketConversationId === undefined) updated.set("replyTo", replyTo);
-  return updated;
+  if (socketConversationId !== undefined) return updated;
+  return serializeForViewer(updated, userId);
 };
 
 export const deleteMessageForUser = async (messageId: string, userId: string) => {
@@ -226,19 +161,11 @@ export const getMessageInfo = async (messageId: string, userId: string) => {
     throw new AppError("Message not found", 404);
   }
 
-  await message.populate([
-    { path: "senderId", select: "name avatar email" },
-    {
-      path: "replyTo",
-      match: { conversationId: message.conversationId },
-      select: "content senderId",
-      populate: { path: "senderId", select: "name" },
-    },
-  ]);
-  return decryptMessageContent(message.toObject());
+  await message.populate({ path: "senderId", select: "name avatar" });
+  return serializeForViewer(message, userId);
 };
 
-export const editMessage = async (
+export const editMessageRecord = async (
   messageId: string,
   userId: string,
   newContent: string
@@ -261,7 +188,7 @@ export const editMessage = async (
   // Encrypt the new content before persisting (same as createMessage)
   const encryptedContent = encrypt(newContent);
 
-  const replyTo = await getVisibleReplyId(message.conversationId.toString(), message.replyTo);
+  if (message.deletedFor.some(id => String(id) === userId)) throw new AppError("Message not found", 404);
 
   // Atomic update — one round-trip to MongoDB
   const updated = await Message.findOneAndUpdate(
@@ -274,10 +201,20 @@ export const editMessage = async (
       },
     },
     { new: true }
-  ).lean();
+  );
 
   if (!updated) throw new AppError("Message not found", 404);
 
-  // Decrypt before returning to caller so the controller / socket get plain text
-  return decryptMessageContent({ ...updated, replyTo });
+  await updated.populate(replyPopulation(updated.conversationId));
+  return updated;
 };
+
+export async function serializeForViewer(message: IMessage, userId: string) {
+  if (message.deletedFor.some(id => String(id) === userId)) throw new AppError("Message not found", 404);
+  await message.populate(replyPopulation(message.conversationId, userId));
+  return messageDto(message, userId);
+}
+
+export async function editMessage(messageId: string, userId: string, content: string) {
+  return messageDto(await editMessageRecord(messageId, userId, content), userId);
+}

@@ -89,7 +89,9 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 for (const row of page.messages) {
                     const observation = request.observations.get(row._id);
                     if (!observation?.removed && !canonical.has(row._id)) {
-                        canonical.set(row._id, { ...row, ...observation?.patch });
+                        const target = row.replyTo?._id ?? row.replyTo?.id;
+                        const hiddenReply = target && request.observations.get(String(target))?.removed;
+                        canonical.set(row._id, { ...row, ...observation?.patch, ...(hiddenReply && { replyTo: null }) });
                     }
                 }
                 let rows: typeof current;
@@ -257,6 +259,9 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 const filtered = conversationMessages.filter((m) => {
                     const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
                     return targetId !== messageId?.toString();
+                }).map(row => {
+                    if (String(row.replyTo?._id ?? row.replyTo?.id) !== messageId) return row;
+                    return { ...row, replyTo: null };
                 });
 
                 return {

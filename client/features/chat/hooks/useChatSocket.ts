@@ -111,6 +111,7 @@ export const useChatSocket = (
 
     const onOnlineUsers = (users: string[]) => {
       if (!isCurrentSession(scope)) return;
+      useConversationStore.getState().resetOnlineUsers();
       users.forEach((id) => {
         useConversationStore.getState().setUserOnline(id, true);
       });

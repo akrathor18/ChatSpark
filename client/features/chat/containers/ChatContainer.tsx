@@ -225,6 +225,11 @@ export function ChatContainer({
             
             // Persist to backend
             await messageService.deleteMessageForMe(messageId)
+            if (isCurrentSession(scope)) {
+                removeMessage(selectedConversationId, messageId)
+                const chat = useConversationStore.getState()
+                if (chat.replyingTo?.id === messageId) chat.setReplyingTo(null)
+            }
         } catch (err) {
             if (isCurrentSession(scope)) console.error("Failed to delete message:", err)
         }

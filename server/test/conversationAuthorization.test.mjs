@@ -161,11 +161,12 @@ test("socket handlers use authenticated identity and exclude stale room members"
   function connect(userId) {
     const handlers = new Map();
     const socket = {
-      id: `socket-${userId}`, data: { userId }, rooms: new Set(),
+      id: `socket-${userId}`, connected: true, data: { userId, sessionExpiresAt: Date.now() + 60_000 }, rooms: new Set(),
       on: (event, handler) => handlers.set(event, handler),
       join: async room => socket.rooms.add(room),
       emit: (event, data) => emitted.push({ rooms: [socket.id], event, data }),
-      request: (event, data) => handlers.get(event)(data),
+      request: (event, ...args) => handlers.get(event)(...args),
+      leave: async room => socket.rooms.delete(room),
     };
     sockets.push(socket);
     registerHandlers(io, socket);
@@ -180,6 +181,24 @@ test("socket handlers use authenticated identity and exclude stale room members"
   assert.equal(Message.collection.updateMany.mock.callCount(), 0);
   users[1].privacySettings.readReceipts = true;
   for (const socket of sockets) await socket.request("register_user");
+  const replies = [];
+  for (let n = 0; n < 5; n++) await sender.request("register_user", reply => replies.push(reply));
+  assert.deepEqual(replies, Array(5).fill({ ok: true }));
+  let snapshot;
+  await sender.request("get_online_users", result => { snapshot = result; });
+  assert.equal(snapshot.ok, true);
+  assert.ok(snapshot.users.includes(ids.alice));
+  const select = async (socket, conversationId) => {
+    let result;
+    await socket.request("set_active_conversation", { conversationId }, reply => { result = reply; });
+    return result;
+  };
+  assert.equal((await select(sender, ids.chat)).ok, true);
+  assert.ok(sender.rooms.has(ids.chat));
+  assert.equal((await select(stranger, ids.chat)).code, "UNAVAILABLE");
+  assert.equal((await select(sender, null)).ok, true);
+  assert.ok(!sender.rooms.has(ids.chat));
+  assert.ok(sender.rooms.has(`user_${ids.alice}`));
   await sender.request("join_conversation", ids.chat.toUpperCase());
   assert.ok(sender.rooms.has(ids.chat));
   await stranger.request("join_conversation", ids.chat);
@@ -201,7 +220,7 @@ test("socket handlers use authenticated identity and exclude stale room members"
   await recipient.request("send_message", { ...request, replyTo: messageId, tempId: "local" });
   const [delivery] = emitted;
   assert.equal(delivery.event, "receive_message");
-  assert.deepEqual(delivery.rooms, [sender.id]);
+  assert.deepEqual(delivery.rooms, [sender.id, recipient.id]);
   assert.equal(String(delivery.data.senderId), ids.bob);
   assert.equal(delivery.data.tempId, "local");
   assert.equal(delivery.data.replyTo.content, "fixture message");
@@ -310,4 +329,114 @@ test("pagination parser rejects invalid, duplicate, partial, mixed and oversized
   for (const limit of ["0", "51", "-2", "100000", "2.5", "2a", ["20", "20"]])
     for (const pagination of [undefined, "cursor"])
       assert.throws(() => parseMessagePagination({ pagination, limit }), { statusCode: 400, code: "INVALID_MESSAGE_LIMIT" });
+});
+test("private deletions hide only the viewer's reply preview across both history contracts and info", async () => {
+  const parent = (await send(ids.bob, { replyTo: messageId })).message;
+  const parentId = String(parent._id);
+  const histories = async viewer => [
+    await getConversationMessages(ids.chat, viewer),
+    (await getMessageHistory(ids.chat, viewer, optionsFor())).messages,
+  ];
+  for (const viewer of [ids.alice, ids.bob]) {
+    for (const page of await histories(viewer)) {
+      assert.equal(page.find(row => String(row._id) === parentId).replyTo.content, "fixture message");
+    }
+  }
+  messages[0].internalFixtureSecret = "never public";
+  await deleteMessageForUser(messageId, ids.alice);
+  assert.ok(messages[0].deletedFor.some(id => String(id) === ids.alice));
+  await assert.rejects(getMessageInfo(messageId, ids.alice), { statusCode: 404 });
+  await assert.rejects(send(ids.alice, { replyTo: messageId }), { statusCode: 404 });
+  for (const viewer of [ids.alice, ids.bob]) {
+    const visible = viewer === ids.bob;
+    for (const page of await histories(viewer)) {
+      assert.equal(page.some(row => String(row._id) === messageId), visible);
+      const reply = page.find(row => String(row._id) === parentId).replyTo;
+      assert.equal(reply?.content ?? null, visible ? "fixture message" : null);
+      assert.doesNotMatch(JSON.stringify(page), /deletedFor|authTag|cipherText|keyVersion|internalFixtureSecret|__v/);
+    }
+    const info = await getMessageInfo(parentId, viewer);
+    assert.equal(info.replyTo?.content ?? null, visible ? "fixture message" : null);
+    assert.doesNotMatch(JSON.stringify(info), /deletedFor|authTag|cipherText|email|internalFixtureSecret/);
+  }
+  await deleteMessageForUser(messageId, ids.bob);
+  assert.equal((await getMessageInfo(parentId, ids.bob)).replyTo, null);
+  assert.equal(String(parent.replyTo), messageId);
+});
+
+test("conversation previews read the current visible canonical message in one batch", async () => {
+  const { canonicalPreviews } = await import("../dist/services/conversation.service.js");
+  const list = [{ _id: chat, lastMessageId: localMessage, lastMessage: "obsolete" },
+    { _id: foreignChat, lastMessageId: localMessage, lastMessage: "foreign" }];
+  const preview = async viewer => (await canonicalPreviews(list, viewer)).get(ids.chat) ?? null;
+  assert.equal(await preview(ids.alice), "fixture message");
+  assert.equal(Message.collection.find.mock.callCount(), 1);
+  assert.equal((await canonicalPreviews(list, ids.alice)).has(String(foreignChat)), false);
+  await editMessage(messageId, ids.alice, "current edit");
+  assert.equal(await preview(ids.bob), "current edit");
+  await deleteMessageForUser(messageId, ids.bob);
+  assert.equal(await preview(ids.bob), null);
+  assert.equal(await preview(ids.alice), "current edit");
+  await unsendMessage(messageId, ids.alice);
+  assert.equal(await preview(ids.alice), null);
+  messages.length = 0;
+  assert.equal(await preview(ids.alice), null);
+});
+
+test("socket reply delivery groups trusted sockets by visibility including a sender outside the room", async () => {
+  const { emitMessageToViewers } = await import("../dist/socket/conversationRecipients.js");
+  const { replyPopulation } = await import("../dist/utils/messageDto.js");
+  const parent = (await send(ids.bob, { replyTo: messageId })).message;
+  await deleteMessageForUser(messageId, ids.alice);
+  await parent.populate(replyPopulation(chat));
+  const deliveries = [];
+  const sockets = [ids.alice, ids.alice, ids.bob, ids.outsider].map((userId, i) => ({ id: String(i), data: { userId } }));
+  const origin = { id: "origin", connected: true, data: { userId: ids.bob, sessionExpiresAt: Date.now() + 10000 } };
+  const io = { in: () => ({ fetchSockets: async () => sockets }), to: ids => ({ emit: (_event, payload) => {
+    for (const id of ids) deliveries.push([id, payload]);
+  } }) };
+  await emitMessageToViewers(io, parent, new Set([ids.alice, ids.bob]), "receive_message", origin, "temp");
+  assert.equal(deliveries.length, 4);
+  for (const [id, dto] of deliveries) {
+    assert.equal(dto.replyTo?.content ?? null, ["2", "origin"].includes(id) ? "fixture message" : null);
+    assert.equal(dto.tempId, "temp");
+    assert.equal(String(dto._id), String(parent._id));
+    assert.doesNotMatch(JSON.stringify(dto), /deletedFor|cipherText|authTag/);
+  }
+});
+test("serialization excludes unknown document fields and keeps unsent and missing reply previews safe", async () => {
+  const { messageDto } = await import("../dist/utils/messageDto.js");
+  const { serializeForViewer } = await import("../dist/services/message.service.js");
+  const parent = (await send(ids.bob, { replyTo: messageId })).message;
+  const dto = await serializeForViewer(parent, ids.bob);
+  const injected = { ...parent.toObject(), unexpectedInternal: "private", __v: 10,
+    replyTo: { ...parent.replyTo.toObject(), internalNested: "private" } };
+  const projected = messageDto(injected, ids.bob);
+  assert.deepEqual(Object.keys(projected).sort(), ["_id","conversationId","senderId","content","status",
+    "isEdited","editedAt","isUnsent","createdAt","updatedAt","replyTo"].sort());
+  assert.equal(projected.replyTo.content, "fixture message");
+  assert.doesNotMatch(JSON.stringify(projected), /unexpectedInternal|internalNested|deletedFor|__v|cipherText|authTag/);
+  assert.equal(dto.content, "hello");
+  await unsendMessage(messageId, ids.alice);
+  const after = await getMessageInfo(String(parent._id), ids.bob);
+  assert.equal(after.replyTo.isUnsent, true);
+  assert.equal(after.replyTo.content, "");
+  messages.splice(messages.findIndex(row => String(row._id) === messageId), 1);
+  assert.equal((await getMessageInfo(String(parent._id), ids.bob)).replyTo, null);
+});
+test("conversation list exposes only the authenticated membership window with safe summaries", async t => {
+  const { getUserConversationsService } = await import("../dist/services/conversation.service.js");
+  conversations[0].lastMessageId = localMessage;
+  conversations[0].lastMessage = "obsolete private preview";
+  conversations[0].type = "direct";
+  t.mock.method(Message.collection, "countDocuments", async () => 7);
+  const outsiderPage = await getUserConversationsService(ids.outsider);
+  assert.ok(outsiderPage.every(row => String(row.conversationId) !== ids.chat));
+  const [summary] = await getUserConversationsService(ids.alice, 1, 20);
+  assert.equal(summary.lastMessage, "fixture message");
+  assert.equal(summary.unreadCount, 7);
+  const [, options] = Conversation.collection.find.mock.calls.at(-1).arguments;
+  assert.equal(options.limit, 20);
+  assert.deepEqual(options.sort, { updatedAt: -1 });
+  assert.doesNotMatch(JSON.stringify(summary), /obsolete private preview|deletedFor|cipherText|authTag/);
 });

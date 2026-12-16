@@ -5,9 +5,23 @@ import { Conversation } from "../models/conversations.model.js";
 import { ConversationMember } from "../models/conversationMembers.model.js";
 import { Message } from "../models/message.model.js";
 import { isBlockedService } from "./block.service.js";
-import { safeDecryptFromJson } from "../utils/encryption.js";
+import { messageText } from "../utils/messageDto.js";
 
 import mongoose from "mongoose";
+
+export async function canonicalPreviews(conversations: { _id: mongoose.Types.ObjectId; lastMessageId?: mongoose.Types.ObjectId | null }[], viewer: string) {
+  const ids = conversations.flatMap(row => row.lastMessageId ? [row.lastMessageId] : []);
+  const previews = new Map<string, string>();
+  if (!ids.length) return previews;
+  const rows = await Message.find({ _id: { $in: ids }, conversationId: { $in: conversations.map(row => row._id) },
+    isUnsent: false, deletedFor: { $nin: [new mongoose.Types.ObjectId(viewer)] } }).select("conversationId content isUnsent").lean();
+  const expected = new Map(conversations.map(row => [String(row._id), String(row.lastMessageId)]));
+  for (const row of rows) {
+    const id = String(row.conversationId);
+    if (expected.get(id) === String(row._id)) previews.set(id, messageText(row));
+  }
+  return previews;
+}
 
 export const createConversationService = async (
   currentUserId: string,
@@ -61,7 +75,7 @@ export const createConversationService = async (
       conversationId: conversation._id,
       user: toConversationParticipant(otherMember?.userId),
       type: conversation.type,
-      lastMessage: conversation.lastMessage,
+      lastMessage: (await canonicalPreviews([conversation], currentUserId)).get(String(conversation._id)) ?? null,
       lastMessageAt: conversation.lastMessageAt,
       isExisting: true,
     };
@@ -192,15 +206,14 @@ export const getUserConversationsService = async (userId: string, page = 1, limi
     return acc;
   }, {});
 
+  const previews = await canonicalPreviews(conversations, userId);
   return conversations.map((conv) => ({
     conversationId: conv._id,
     type: conv.type,
     user: conv.type === "direct"
       ? memberMap[conv._id.toString()]?.[0] ?? null
       : memberMap[conv._id.toString()] ?? [],
-    // Decrypt the lastMessage preview before sending to the client.
-    // safeDecryptFromJson handles legacy plaintext rows gracefully.
-    lastMessage: safeDecryptFromJson(conv.lastMessage ?? null),
+    lastMessage: previews.get(String(conv._id)) ?? null,
     lastMessageAt: conv.lastMessageAt,
     unreadCount: unreadMap[conv._id.toString()] || 0
   }));

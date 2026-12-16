@@ -3,7 +3,7 @@ import { ApiError } from "@/api/api-error";
 import type { SessionScope } from "@/lib/session";
 
 export type MessageCursor = { createdAt: string; id: string };
-type HistoryRow = { _id: string; createdAt: string; conversationId: string };
+type HistoryRow = { replyTo?: { _id?: string; id?: string } | null; _id: string; createdAt: string; conversationId: string };
 type HistoryPage = { messages: HistoryRow[]; nextCursor: MessageCursor | null; hasMore: boolean };
 
 const isId = (value: unknown) => typeof value === "string" && value.length === 24 && /^[a-f0-9]{24}$/.test(value);
