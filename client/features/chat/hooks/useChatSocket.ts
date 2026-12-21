@@ -1,7 +1,8 @@
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 import { useEffect, useMemo, useRef } from "react";
 import { emitSocket, getSocket, startSocket } from "@/lib/socket";
-import { useMessageStore } from "@/features/chat/store/useMessageStore";
+import { getMessageInfo } from "@/features/chat/services/message.service";
+import { useMessageStore, withdrawalEvictionRevision } from "@/features/chat/store/useMessageStore";
 import { useConversationStore } from "@/features/chat/store/useConversationStore";
 import { useProfileStore } from "@/features/profile/store/useProfileStore";
 import { showNotification } from "@/lib/notification";
@@ -28,10 +29,22 @@ export const useChatSocket = (
       }
     };
 
-    const onReceiveMessage = (message: any) => {
+    let listening = true;
+    const onReceiveMessage = async (message: any) => {
       if (!isCurrentSession(scope)) return;
       const convId = message.conversationId?.toString();
-      const sendId = message.senderId?.toString();
+      const revision = withdrawalEvictionRevision();
+      if (revision) {
+        const connection = socket.id;
+        try {
+          const canonical = await getMessageInfo(message._id);
+          if (!listening || !isCurrentSession(scope) || !socket.connected || socket.id !== connection ||
+              withdrawalEvictionRevision() !== revision || canonical?._id !== message._id ||
+              canonical.conversationId !== convId) return;
+          message = { ...canonical, tempId: message.tempId };
+        } catch { return; }
+      }
+      const sendId = (message.senderId?._id ?? message.senderId)?.toString();
       const currentUserId = userId?.toString();
 
       // Ensure message IDs are clean strings before store update
@@ -42,7 +55,8 @@ export const useChatSocket = (
       };
 
       useMessageStore.getState().addMessage(cleanMessage);
-      useConversationStore.getState().updateConversationFromMessage(cleanMessage);
+      const stored = useMessageStore.getState().messages[convId]?.find(row => row._id === message._id);
+      useConversationStore.getState().updateConversationFromMessage(stored ?? cleanMessage);
 
       // Notify the container to scroll when a message arrives for the active chat
       const selectedId = useConversationStore.getState().selectedConversationId;
@@ -65,7 +79,7 @@ export const useChatSocket = (
           // default to true if setting is not explicitly false
           const allowNotif = userProfile?.notificationSettings?.notifications !== false; 
           
-          if (allowNotif) {
+          if (allowNotif && !stored?.isUnsent) {
             // Find sender's name from conversations list
             const conv = useConversationStore.getState().conversations.find((c: any) => c.conversationId?.toString() === convId);
             const senderName = conv?.user?.name || "New Message";
@@ -229,6 +243,7 @@ export const useChatSocket = (
     return () => {
       scope?.signal.removeEventListener("abort", stopTimer);
       stopTimer();
+      listening = false;
       socket.off("connect", onConnect);
       socket.off("receive_message", onReceiveMessage);
       socket.off("messages_read", onMessagesRead);

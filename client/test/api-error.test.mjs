@@ -514,7 +514,9 @@ test("cursor pagination merges current live state, observations and optimistic c
     getHistory().markAsUnsent("A", historyId(54));
     getHistory().removeMessage("A", historyId(55));
     const start = getHistory().history.A.firstItemIndex;
-    release(historyPage(historyRows(51, 100), true));
+    const olderRows = historyRows(51, 100);
+    olderRows[5].replyTo = { _id: historyId(54), content: "stale quotation" };
+    release(historyPage(olderRows, true));
     await older;
     const rows = getHistory().messages.A;
     const byId = n => rows.find(row => row._id === historyId(n));
@@ -523,6 +525,8 @@ test("cursor pagination merges current live state, observations and optimistic c
     assert.equal(byId(52).content, "edited");
     assert.equal(byId(53).status, "read");
     assert.equal(byId(54).isUnsent, true);
+    assert.equal(byId(56).replyTo.isUnsent, true);
+    assert.equal(byId(56).replyTo.content, "");
     assert.equal(byId(55), undefined);
     assert.ok(byId(164));
     assert.equal(byId(165).tempId, "confirmed");
@@ -612,4 +616,81 @@ test("private deletion removes local reply previews and suppresses stale preview
     await older;
     assert.deepEqual(getHistory().messages.A.filter(row => row.replyTo === null).map(row => [row._id, row.replyTo]),
         [[historyId(50), null], [historyId(101), null]]);
+});
+
+test("confirmed withdrawal is terminal for loaded replies, composer and late confirmations", () => {
+    selectHistory("A");
+    const original = historyRow(10);
+    const reply = { _id: original._id, content: original.content };
+    for (const n of [11, 12]) getHistory().addMessage(historyRow(n, { replyTo: reply }));
+    getHistory().addMessage(historyRow(13, { replyTo: { ...reply, _id: historyId(99) } }));
+    useConversationStore.setState({ replyingTo: { id: original._id, content: original.content },
+        conversations: [{ conversationId: "A", lastMessageId: original._id, lastMessage: original.content }] });
+    for (let i = 0; i < 2; i++) getHistory().markAsUnsent("A", original._id);
+    getHistory().addMessage({ conversationId: "A", tempId: "pending", status: "sending" });
+    getHistory().addMessage({ ...original, tempId: "pending" });
+    getHistory().updateMessage("A", original._id, { content: "late edit" });
+    const rows = getHistory().messages.A;
+    assert.equal(rows.find(row => row._id === original._id).content, "");
+    assert.ok(rows.slice(0, 2).every(row => row.replyTo.isUnsent && row.replyTo.content === ""));
+    assert.equal(rows[2].replyTo.content, original.content);
+    assert.equal(useConversationStore.getState().conversations[0].lastMessage, null);
+    assert.equal(useConversationStore.getState().replyingTo, null);
+});
+
+test("initial history cannot restore a withdrawn message or quoted plaintext", async t => {
+    selectHistory("A");
+    let finish;
+    mockHistoryAdapter(t, async config => new Promise(resolve => { finish = rows => resolve(historyResponse(historyPage(rows), config)); }));
+    const loading = getHistory().fetchMessages("A");
+    await new Promise(resolve => setImmediate(resolve));
+    getHistory().markAsUnsent("A", historyId(10));
+    finish([historyRow(10), historyRow(11, { replyTo: { _id: historyId(10), content: "old" } })]);
+    await loading;
+    assert.equal(getHistory().messages.A[0].content, "");
+    assert.equal(getHistory().messages.A[1].replyTo.content, "");
+    assert.equal(getHistory().history.A.hasMore, false);
+});
+test("uncertain previews refresh once and older conversation responses cannot restore withdrawn text", async t => {
+    const store = () => useConversationStore.getState();
+    const existing = { conversationId: "A", lastMessage: "withdrawn", unreadCount: 4 };
+    const other = { conversationId: "B", lastMessage: "retained", unreadCount: 2 };
+    useConversationStore.setState({ conversations: [existing, other], selectedConversationId: "B" });
+    const replies = [];
+    mockHistoryAdapter(t, async config => new Promise(resolve => {
+        replies.push(rows => resolve(historyResponse({ data: rows }, config)));
+    }));
+    const stale = store().fetchConversations();
+    await new Promise(resolve => setImmediate(resolve));
+    store().invalidatePreview("A", historyId(15));
+    store().invalidatePreview("A", historyId(15));
+    assert.equal(store().conversations[0].lastMessage, null);
+    assert.equal(store().conversations[1], other);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(replies.length, 2);
+    replies[0]([existing, other]);
+    await stale;
+    assert.equal(store().conversations[0].lastMessage, null);
+    replies[1]([{ ...existing, lastMessage: "authorized replacement" }, other]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(store().conversations[0].lastMessage, "authorized replacement");
+    assert.equal(store().selectedConversationId, "B");
+});
+test("background preview verification changes only the requested summary", async t => {
+    const viewer = useConversationStore.getState;
+    const one = { conversationId: "A", lastMessage: "withdrawn", unreadCount: 5 };
+    const two = { conversationId: "B", lastMessage: "keep", unreadCount: 1 };
+    useConversationStore.setState({ conversations: [one, two] });
+    let respond;
+    mockHistoryAdapter(t, async config => new Promise(resolve => {
+        respond = () => resolve(historyResponse({ data: [{ ...two, lastMessage: "old" },
+            { ...one, unreadCount: 0, lastMessage: "current" }] }, config));
+    }));
+    viewer().invalidatePreview("A", historyId(1));
+    await new Promise(resolve => setImmediate(resolve));
+    selectHistory("B");
+    respond();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(viewer().conversations, [{ ...one, lastMessage: "current" }, two]);
+    assert.equal(viewer().selectedConversationId, "B");
 });

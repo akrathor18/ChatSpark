@@ -48,6 +48,7 @@ async function browser(profile) {
             const { targetId } = await call("Target.createTarget", { url: init ? "about:blank" : url, newWindow: true });
             const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
             if (init) {
+                await call("Page.enable", {}, sessionId);
                 await call("Page.addScriptToEvaluateOnNewDocument", { source: init }, sessionId);
                 if (cookie) {
                     const result = await call("Network.setCookie", { url, path: "/", secure: true, httpOnly: true, ...cookie }, sessionId);
@@ -212,7 +213,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
     const identity = { accountId, transitionId, issuance: crypto.randomUUID(), isOnboarded: true };
     const createdAt = "2026-12-14T09:15:30.123Z";
     const row = n => ({ _id: n.toString(16).padStart(24, "0"), senderId: peerId, conversationId,
-        createdAt, status: "sent", content: "history message " + n });
+        createdAt, replyTo: n === 100 ? { _id: (99).toString(16).padStart(24, "0"),
+            content: "history message 99", isUnsent: false } : null, status: "sent", content: "history message " + n });
     const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i));
     let releaseOlder;
     let socket;
@@ -227,7 +229,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
         }] });
         if (pathname === "/api/gateway/auth/socket-ticket") return send({ ticket: "fixture-only" });
         if (pathname === "/api/gateway/messages/" + conversationId) {
+            assert.equal(url.searchParams.get("pagination"), "cursor");
             if (url.searchParams.has("beforeId")) {
+                assert.equal(url.searchParams.get("beforeId"), row(51)._id);
+                assert.equal(url.searchParams.get("beforeCreatedAt"), createdAt);
                 releaseOlder = () => send({ messages: rows(1, 50), hasMore: false, nextCursor: null });
                 return;
             }
@@ -269,10 +274,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
         window.fetch = (input, ...args) => nativeFetch(typeof input === "string" ? redirectSocket(input) : input, ...args);
     `;
     const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {
-        init, ready: 'document.body?.innerText.includes("History peer")',
+        init, ready: 'document.body?.innerText.includes("@peer")',
         cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
     });
-    await page(`[...document.querySelectorAll('span,p,h3,h4')].find(el => el.textContent === "History peer").click(); true`);
+    await page(`[...document.querySelectorAll('span,p,h3,h4')].find(el => el.textContent.trim() === "@peer").click(); true`);
     await until(() => page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("history message 100")'), 150, "Newest history visibility");
     await until(() => Boolean(socket), 150, "Loopback socket connection");
     await page(`
@@ -292,6 +297,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
     const before = await page("anchor()");
     assert.ok(before?.text);
     socket.emit("receive_message", row(101));
+    socket.emit("receive_message", row(101));
     await page("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
     releaseOlder();
     await until(() => page("scroller.scrollTop > 100"), 150, "Prepend scroll compensation");
@@ -300,4 +306,18 @@ test("Chromium keeps a visible message anchored while older history and a live m
     assert.ok(Math.abs(after.top - before.top) < 8, JSON.stringify({ before, after }));
     await page("scroller.scrollTop = scroller.scrollHeight; true");
     await until(() => page('scroller.innerText.includes("history message 101")'), 150, "Live message visibility");
+    assert.equal(await page('(scroller.innerText.match(/history message 101/g) || []).length'), 1);
+    assert.ok(await page('scroller.innerText.includes("history message 99")'));
+    socket.emit("message_unsent", { conversationId, messageId: row(99)._id });
+    await until(() => page('!scroller.innerText.includes("history message 99") && (scroller.innerText.match(/This message was unsent/g) || []).length >= 2'),
+        150, "Withdrawal from original row and loaded reply");
+    const target = { ...row(102), content: "withdrawn browser fixture" };
+    socket.emit("receive_message", target);
+    await until(() => page('document.querySelector("aside").innerText.includes("withdrawn browser fixture")'));
+    socket.emit("message_unsent", { conversationId, messageId: target._id });
+    await until(() => page('!document.body.innerText.includes("withdrawn browser fixture")'));
+    const quoted = { ...row(103), replyTo: { _id: target._id, content: target.content, isUnsent: false } };
+    socket.emit("receive_message", quoted);
+    await until(() => page('scroller.innerText.includes("history message 103")'));
+    assert.equal(await page('scroller.innerText.includes("withdrawn browser fixture")'), false);
 });

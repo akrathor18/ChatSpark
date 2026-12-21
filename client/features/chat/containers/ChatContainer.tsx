@@ -227,6 +227,7 @@ export function ChatContainer({
             await messageService.deleteMessageForMe(messageId)
             if (isCurrentSession(scope)) {
                 removeMessage(selectedConversationId, messageId)
+                useConversationStore.getState().invalidatePreview(selectedConversationId, messageId)
                 const chat = useConversationStore.getState()
                 if (chat.replyingTo?.id === messageId) chat.setReplyingTo(null)
             }
@@ -301,7 +302,7 @@ export function ChatContainer({
             />
             <MessageInfoModal
                 messageId={infoMessageId}
-                open={isInfoOpen}
+                open={isInfoOpen && messages.some(message => message.id === infoMessageId && !message.isUnsent)}
                 onOpenChange={setIsInfoOpen}
             />
         </>

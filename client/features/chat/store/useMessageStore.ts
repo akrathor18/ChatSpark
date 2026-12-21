@@ -42,6 +42,28 @@ type HistoryRequest = {
 };
 let active: { id: string; request: HistoryRequest } | undefined;
 
+// Also fence delayed live events for targets outside the loaded window.
+const withdrawals = new Map<string, string>();
+// After eviction, new live payloads require an authoritative read. The revision
+// prevents a read crossing another eviction from repopulating the older state.
+let evictionRevision = 0;
+export function withdrawalEvictionRevision() { return evictionRevision; }
+
+function wasWithdrawn(conversationId: string, id: unknown) {
+    return typeof id === "string" && withdrawals.get(id) === conversationId;
+}
+function redactWithdrawn(row: any, conversationId: string, observed?: Map<string, Observation>) {
+    const terminal = (id: string) => wasWithdrawn(conversationId, id) || observed?.get(id)?.patch?.isUnsent === true;
+    const id = row._id ?? row.id;
+    const target = row.replyTo?._id ?? row.replyTo?.id;
+    let result = row;
+    if (row.isUnsent || terminal(id)) result = { ...result, content: "", isUnsent: true };
+    if (target && (row.replyTo.isUnsent || terminal(target))) {
+        result = { ...result, replyTo: { ...row.replyTo, content: "", isUnsent: true } };
+    }
+    return result;
+}
+
 function observe(id: string, messageId: string, update: Observation) {
     if (active?.id !== id || !/^[a-f0-9]{24}$/.test(messageId)) return;
     const request = active.request;
@@ -53,7 +75,7 @@ function observe(id: string, messageId: string, update: Observation) {
         return;
     }
     request.observations.set(messageId, {
-        ...previous, ...update, patch: { ...previous?.patch, ...update.patch },
+        ...previous, ...update, patch: { ...previous?.patch, ...update.patch, ...(previous?.patch?.isUnsent === true && { content: "", isUnsent: true }) },
     });
 }
 
@@ -78,10 +100,17 @@ export const useMessageStore = create<MessageState>((set, get) => {
             history: { ...state.history, [id]: { ...history, loading: older ? "older" : "initial", olderError: null } },
         }));
         try {
-            const page = await messageService.fetchMessages(id, {
+            const read = () => messageService.fetchMessages(id, {
                 limit: MESSAGES_LIMIT, cursor: cursor ?? undefined, signal: request.controller.signal, scope,
             });
+            let page = await read();
             if (!ownsRequest()) return;
+            if (request.overflow) {
+                request.observations.clear();
+                request.overflow = false;
+                page = await read();
+                if (!ownsRequest()) return;
+            }
             if (request.overflow) throw new Error("Chat changed while loading history. Please retry.");
             set(state => {
                 const current = state.messages[id] ?? [];
@@ -91,7 +120,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
                     if (!observation?.removed && !canonical.has(row._id)) {
                         const target = row.replyTo?._id ?? row.replyTo?.id;
                         const hiddenReply = target && request.observations.get(String(target))?.removed;
-                        canonical.set(row._id, { ...row, ...observation?.patch, ...(hiddenReply && { replyTo: null }) });
+                        canonical.set(row._id, redactWithdrawn({ ...row, ...observation?.patch, ...(hiddenReply && { replyTo: null }) }, id, request.observations));
                     }
                 }
                 let rows: typeof current;
@@ -181,6 +210,8 @@ export const useMessageStore = create<MessageState>((set, get) => {
 
                 const conversationMessages = state.messages[conversationId] || [];
 
+                msg = redactWithdrawn(msg, conversationId);
+
                 // 1. Check if we have an optimistic message with the same tempId
                 const optimisticIndex = msg.tempId
                     ? conversationMessages.findIndex((m) => m.tempId === msg.tempId)
@@ -236,7 +267,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
                     const matchId = messageId?.toString();
 
                     if (targetId === matchId || m.tempId === matchId) {
-                        return { ...m, ...updates };
+                        return redactWithdrawn({ ...m, ...updates, ...(m.isUnsent && { isUnsent: true }) }, conversationId);
                     }
                     return m;
                 });
@@ -277,16 +308,14 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 const conversationId = conversationIdInput?.toString();
                 if (!conversationId) return state;
 
-                observe(conversationId, String(messageId), { patch: { content: "", isUnsent: true } });
-                const conversationMessages = state.messages[conversationId] || [];
-                const updatedMessages = conversationMessages.map((m) => {
-                    const targetId = m._id?.toString() || m.id?.toString() || m.tempId;
-                    if (targetId === messageId?.toString()) {
-                        return { ...m, content: "", isUnsent: true };
-                    }
-                    return m;
-                });
-
+                withdrawals.set(messageId, conversationId);
+                if (withdrawals.size > MAX_OBSERVATIONS) {
+                    withdrawals.delete(withdrawals.keys().next().value!);
+                    evictionRevision++;
+                }
+                observe(conversationId, messageId, { patch: { content: "", isUnsent: true } });
+                const updatedMessages = (state.messages[conversationId] || []).map(row => redactWithdrawn(row, conversationId));
+                useConversationStore.getState().invalidatePreview(conversationId, messageId);
                 return {
                     messages: {
                         ...state.messages,
@@ -300,6 +329,8 @@ useConversationStore.subscribe((state, previous) => {
     if (state.selectedConversationId !== previous.selectedConversationId) useMessageStore.getState().cancelHistory();
 });
 registerPrivateReset(() => {
+    evictionRevision = 0;
+    withdrawals.clear();
     useMessageStore.getState().cancelHistory();
     useMessageStore.setState(useMessageStore.getInitialState(), true);
 });

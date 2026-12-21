@@ -432,8 +432,11 @@ const MessageItem = memo(({
 
   // Sync editContent if the message content changes externally (e.g. socket update)
   useEffect(() => {
-    if (!isEditing) setEditContent(message.content || "")
-  }, [message.content, isEditing])
+    if (message.isUnsent) {
+      setIsEditing(false)
+      setEditContent("")
+    } else if (!isEditing) setEditContent(message.content || "")
+  }, [message.content, message.isUnsent, isEditing])
 
   // Auto-focus textarea when edit mode opens
   useEffect(() => {
@@ -524,7 +527,7 @@ const MessageItem = memo(({
         )}
 
         {/* Inline Edit Mode */}
-        {isEditing ? (
+        {isEditing && !message.isUnsent ? (
           <div className="w-full min-w-[220px]">
             <textarea
               ref={editInputRef}

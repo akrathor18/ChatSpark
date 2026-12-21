@@ -80,3 +80,7 @@ The client emits personal registration and a presence request on each connection
 ### Viewer-specific message payloads
 
 For `receive_message` and `message_edited`, trusted socket account IDs determine parent and reply visibility. The handler groups permitted socket IDs by reply visibility and serializes at most two variants. The originating eligible socket can receive its confirmation after switching rooms, using the canonical ID and the original string tempId. Multiple sockets are deduplicated by socket ID. Socket send rereads the parent and current members around batched reply population. Database reads, recipient resolution and packet emission are separate operations. Deletion or revocation after a visibility read can race with delivery, and a packet already sent cannot be withdrawn. Delete for me emits no peer notification.
+
+### Confirmed withdrawal on the client
+
+A current-generation `message_unsent` targets the canonical conversation and message IDs. The message store keeps the original and reply relationships, clears the withdrawn text, and marks quoted previews unsent. Receipt of the event closes the affected reply composer and suppresses the message-info view and inline editing. Sending the unsend request alone does not establish withdrawal. Delete for me clears previews for the requesting viewer without a peer broadcast.

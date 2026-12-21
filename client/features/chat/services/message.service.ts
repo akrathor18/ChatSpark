@@ -57,7 +57,7 @@ export const deleteMessageForMe = async (messageId: string) => {
 }
 
 export const getMessageInfo = async (messageId: string) => {
-    return api.get(`/messages/${messageId}/info`);
+    return api.get<unknown, HistoryRow>(`/messages/${messageId}/info`);
 }
 
 export const editMessage = async (messageId: string, content: string) => {

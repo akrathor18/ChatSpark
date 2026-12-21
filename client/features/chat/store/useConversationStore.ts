@@ -24,6 +24,7 @@ interface ConversationState {
     blockedByMe: string[];       // user IDs I have blocked
     blockedMe: string[];         // user IDs who blocked me
     replyingTo: any | null;      // message being replied to
+    invalidatePreview: (conversationId: string, messageId: string) => void;
     fetchConversations: () => Promise<void>;
     createConversation: (userId: string) => Promise<any>;
     setSelectedConversationId: (id: string | null) => void;
@@ -45,6 +46,8 @@ interface ConversationState {
     setReplyingTo: (message: any | null) => void;
 }
 
+let listRevision = 0;
+let pendingRefresh: { signal: AbortSignal; ids: Set<string> } | undefined;
 export const useConversationStore = create<ConversationState>((set, get) => ({
     conversations: [],
     selectedConversationId: null,
@@ -57,14 +60,59 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     blockedMe: [],
     replyingTo: null,
 
+    invalidatePreview: (id, target) => {
+        const scope = captureSession();
+        if (!scope || !isCurrentSession(scope)) return;
+        const state = get();
+        if (state.selectedConversationId === id && (state.replyingTo?.id ?? state.replyingTo?._id) === target) {
+            set({ replyingTo: null });
+        }
+        const row = state.conversations.find(c => c.conversationId === id);
+        if (!row && !state.isLoading) return;
+        const unrelated = Boolean(row?.lastMessageId && row.lastMessageId !== target);
+        if (unrelated && !state.isLoading) return;
+        listRevision++;
+        if (!unrelated) set({ conversations: state.conversations.map(c => c.conversationId === id ? { ...c, lastMessage: null } : c) });
+        if (row?.lastMessageId === target && !state.isLoading) return;
+        if (pendingRefresh?.signal === scope.signal) {
+            pendingRefresh.ids.add(id);
+            return;
+        }
+        const batch = { signal: scope.signal, ids: new Set([id]) };
+        pendingRefresh = batch;
+        queueMicrotask(async () => {
+            if (pendingRefresh !== batch) return;
+            pendingRefresh = undefined;
+            if (!isCurrentSession(scope)) return;
+            try {
+                if (get().isLoading) {
+                    await get().fetchConversations();
+                    return;
+                }
+                const revision = listRevision;
+                const response = await conversationService.fetchConversations("");
+                if (!isCurrentSession(scope) || revision !== listRevision) return;
+                const rows = Array.isArray(response) ? response : response?.data;
+                if (!Array.isArray(rows)) return;
+                const previews = new Map(rows.map(row => [row.conversationId, row.lastMessage]));
+                set(state => ({ conversations: state.conversations.map(conv => {
+                    if (!batch.ids.has(conv.conversationId) || conv.lastMessage !== null ||
+                        !previews.has(conv.conversationId)) return conv;
+                    return { ...conv, lastMessage: previews.get(conv.conversationId) };
+                }) }));
+            } catch { /* Keep an uncertain preview suppressed until a successful read. */ }
+        });
+    },
+
     fetchConversations: async () => {
         const scope = captureSession();
         if (!isCurrentSession(scope)) return;
+        const revision = ++listRevision;
         try {
             set({ isLoading: true, error: null });
 
             const res: any = await conversationService.fetchConversations("");
-            if (!isCurrentSession(scope)) return;
+            if (!isCurrentSession(scope) || revision !== listRevision) return;
             
             // Handle both { data: [...] } and raw [...]
             const conversationList = Array.isArray(res) 
@@ -77,7 +125,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             });
 
         } catch (error) {
-            if (!isCurrentSession(scope)) return;
+            if (!isCurrentSession(scope) || revision !== listRevision) return;
             console.error("ConversationStore: fetchConversations error", error);
             set({ isLoading: false, error: getApiErrorMessage(error) });
             throw error;
@@ -184,6 +232,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
         // Optimistic: remove from state immediately
         const backup = [...conversations];
+        const revision = listRevision;
         set({
             conversations: conversations.filter(
                 (c) => c.conversationId?.toString() !== conversationId.toString()
@@ -201,7 +250,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             if (!isCurrentSession(scope)) return;
             console.error("Failed to delete chat:", error);
             // Rollback on failure
-            set({ conversations: backup });
+            if (revision === listRevision) set({ conversations: backup });
+            else void fetchConversations().catch(() => {});
         }
     },
 
@@ -220,7 +270,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
             const updatedConv = {
                 ...conversation,
-                lastMessage: message.content,
+                lastMessageId: message._id ?? null,
+                lastMessage: message.isUnsent ? null : message.content,
                 lastMessageAt: message.createdAt || new Date().toISOString(),
                 unreadCount: isCurrentChat ? 0 : (conversation.unreadCount || 0) + 1,
             };
