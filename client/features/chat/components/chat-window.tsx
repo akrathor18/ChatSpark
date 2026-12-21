@@ -38,6 +38,8 @@ import {
 import { cn } from "@/lib/utils"
 import type { Message, ChatUser } from "../containers/ChatContainer"
 import { useConversationStore } from "../store/useConversationStore"
+import { useMessageStore } from "../store/useMessageStore"
+import { usePrependAnchor } from "../hooks/usePrependAnchor"
 import { MessageContent, detectRawCode } from "./message-content"
 import { DateSeparator } from "./date-separator"
 import { isDifferentDay, getDateLabel, formatLastSeen } from "../utils/formatMessageTime"
@@ -121,6 +123,7 @@ export function ChatWindow({
 }: ChatWindowLayoutProps) {
   const { typingUsers, selectedConversationId } = useConversationStore()
   const { resolvedTheme } = useTheme()
+  const scrollerRef = usePrependAnchor(selectedConversationId, firstItemIndex, virtuosoRef)
 
   const isOtherTyping = useMemo(() => {
     if (!selectedConversationId) return false
@@ -233,6 +236,7 @@ export function ChatWindow({
           <Virtuoso
             key={selectedConversationId}
             ref={virtuosoRef}
+            scrollerRef={scrollerRef}
             style={{ height: "100%" }}
             data={messages}
             computeItemKey={(_index, message) => message.renderKey ?? message.id}
@@ -259,6 +263,7 @@ export function ChatWindow({
                     <DateSeparator label={getDateLabel(message.createdAt)} />
                   )}
                   <MessageItem
+                    conversationId={selectedConversationId!}
                     message={message}
                     prevSame={!showDateSeparator && prev?.isSent === message.isSent}
                     nextSame={next?.isSent === message.isSent && !isDifferentDay(message.createdAt, next?.createdAt)}
@@ -399,6 +404,7 @@ export function ChatWindow({
 }
 
 const MessageItem = memo(({
+  conversationId,
   message,
   prevSame,
   nextSame,
@@ -410,6 +416,7 @@ const MessageItem = memo(({
   onDelete,
   onEditMessage,
 }: {
+  conversationId: string;
   message: Message;
   prevSame: boolean;
   nextSame: boolean;
@@ -424,24 +431,26 @@ const MessageItem = memo(({
   const { isCode } = useMemo(() => detectRawCode(message.isUnsent ? "" : (message.content || "")), [message.content, message.isUnsent])
 
   // ── Inline edit state ──
-  const [isEditing, setIsEditing] = useState(false)
-  const [editContent, setEditContent] = useState(message.content || "")
+  const editingTarget = useConversationStore(state => state.editingMessage?.conversationId === conversationId &&
+    state.editingMessage.messageId === message.id ? state.editingMessage : null)
+  const isEditing = Boolean(editingTarget && !message.isUnsent)
+  const [editContent, setEditContent] = useState(() => isEditing ? message.content : "")
   const [isSaving, setIsSaving] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
   const editInputRef = useRef<HTMLTextAreaElement>(null)
 
-  // Sync editContent if the message content changes externally (e.g. socket update)
   useEffect(() => {
-    if (message.isUnsent) {
-      setIsEditing(false)
+    if (!isEditing) {
       setEditContent("")
-    } else if (!isEditing) setEditContent(message.content || "")
-  }, [message.content, message.isUnsent, isEditing])
+      setEditError(null)
+      setIsSaving(false)
+    }
+  }, [isEditing])
 
   // Auto-focus textarea when edit mode opens
   useEffect(() => {
     if (isEditing) {
-      sessionTimeout(captureSession(), () => {
+      return sessionTimeout(captureSession(), () => {
         if (editInputRef.current) {
           editInputRef.current.focus()
           editInputRef.current.setSelectionRange(
@@ -454,15 +463,21 @@ const MessageItem = memo(({
   }, [isEditing])
 
   const handleStartEdit = () => {
-    setEditContent(message.content || "")
+    if (message.isUnsent || !isCurrentSession(captureSession())) return
+    const canonical = useMessageStore.getState().messages[conversationId]?.find(row => row._id === message.id)
+    if (!canonical || canonical.isUnsent) return
+    useConversationStore.getState().setEditingMessage({ conversationId, messageId: message.id })
+    if (useConversationStore.getState().editingMessage?.conversationId !== conversationId ||
+      useConversationStore.getState().editingMessage?.messageId !== message.id) return
+    setEditContent(canonical.content || "")
     setEditError(null)
-    setIsEditing(true)
+    setIsSaving(false)
   }
 
   const handleCancelEdit = () => {
-    setEditContent(message.content || "")
+    setEditContent("")
     setEditError(null)
-    setIsEditing(false)
+    if (useConversationStore.getState().editingMessage === editingTarget) useConversationStore.getState().setEditingMessage(null)
   }
 
   const handleSaveEdit = async () => {
@@ -473,30 +488,33 @@ const MessageItem = memo(({
     }
     // Skip API call if nothing changed
     if (trimmed === (message.content || "").trim()) {
-      setIsEditing(false)
+      handleCancelEdit()
       return
     }
     const scope = captureSession()
-    if (!isCurrentSession(scope)) return
+    const ownsEdit = () => isCurrentSession(scope) && editingTarget !== null &&
+      useConversationStore.getState().editingMessage === editingTarget
+    if (!ownsEdit() || message.isUnsent) return
     setIsSaving(true)
     setEditError(null)
     try {
       await onEditMessage?.(message.id, trimmed)
-      if (!isCurrentSession(scope)) return
-      setIsEditing(false)
+      if (!ownsEdit()) return
+      handleCancelEdit()
     } catch {
-      if (isCurrentSession(scope)) setEditError("Failed to update message. Please try again.")
+      if (ownsEdit()) setEditError("Failed to update message. Please try again.")
     } finally {
-      if (isCurrentSession(scope)) setIsSaving(false)
+      if (ownsEdit()) setIsSaving(false)
     }
   }
 
   return (
     <div
+      data-message-id={message.id}
       className={cn(
         "flex px-4 py-0",
         message.isSent ? "justify-end" : "justify-start",
-        prevSame ? "mt-0.5" : "mt-3"
+        prevSame ? "pt-0.5" : "pt-3"
       )}
     >
       <div

@@ -76,6 +76,9 @@ export function ChatContainer({
     const { typingUsers, selectedConversationId, replyingTo, setReplyingTo } = useConversationStore();
     const { fetchMessages, fetchOlderMessages, history, isLoading, error, removeMessage, updateMessage } = useMessageStore();
     const pagination = selectedConversationId ? history[selectedConversationId] : undefined;
+    const replyMessage = replyingTo?.conversationId === selectedConversationId
+        ? messages.find(message => message.id === replyingTo?.messageId && !message.isUnsent)
+        : undefined;
 
     // Calculate if others are typing
     const isOtherTyping = !!(selectedConversationId && Object.keys(typingUsers[selectedConversationId] || {}).length > 0);
@@ -130,8 +133,9 @@ export function ChatContainer({
 
     const handleSend = useCallback(() => {
         if (!inputValue.trim()) return
+        if (replyingTo && !replyMessage) return
 
-        if (!onSendMessage(inputValue.trim(), replyingTo?.id)) return
+        if (!onSendMessage(inputValue.trim(), replyMessage?.id)) return
         setInputValue("")
 
         // Clear reply state after sending
@@ -146,7 +150,7 @@ export function ChatContainer({
             inputRef.current.style.height = "auto"
             inputRef.current.focus()
         }
-    }, [inputValue, replyingTo, onSendMessage, setReplyingTo, scrollToBottom])
+    }, [inputValue, replyingTo, replyMessage, onSendMessage, setReplyingTo, scrollToBottom])
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
         if (e.key === "Enter" && !e.shiftKey) {
@@ -175,12 +179,15 @@ export function ChatContainer({
     // ── Context Menu Handlers ──────────────────────────────────────────────────
 
     const handleReply = useCallback((message: Message) => {
-        setReplyingTo(message)
+        if (!selectedConversationId || message.isUnsent) return
+        const canonical = useMessageStore.getState().messages[selectedConversationId]?.find(row => row._id === message.id)
+        if (!canonical || canonical.isUnsent) return
+        setReplyingTo({ conversationId: selectedConversationId, messageId: message.id })
         // Focus input when replying
         sessionTimeout(captureSession(), () => {
             inputRef.current?.focus()
         }, 100)
-    }, [setReplyingTo])
+    }, [selectedConversationId, setReplyingTo])
 
     const handleCancelReply = useCallback(() => {
         setReplyingTo(null)
@@ -228,8 +235,6 @@ export function ChatContainer({
             if (isCurrentSession(scope)) {
                 removeMessage(selectedConversationId, messageId)
                 useConversationStore.getState().invalidatePreview(selectedConversationId, messageId)
-                const chat = useConversationStore.getState()
-                if (chat.replyingTo?.id === messageId) chat.setReplyingTo(null)
             }
         } catch (err) {
             if (isCurrentSession(scope)) console.error("Failed to delete message:", err)
@@ -291,7 +296,7 @@ export function ChatContainer({
                 isBlockedMe={isBlockedMe}
                 onBlockUser={onBlockUser}
                 onUnblockUser={onUnblockUser}
-                replyingTo={replyingTo}
+                replyingTo={replyMessage}
                 onReply={handleReply}
                 onCancelReply={handleCancelReply}
                 onCopyMessage={handleCopyMessage}

@@ -195,7 +195,7 @@ export const useChatSocket = (
       if (!isCurrentSession(scope)) return;
       const { conversationId: convId, messageId } = data;
       if (convId && messageId) {
-        useMessageStore.getState().markAsUnsent(convId, messageId);
+        useMessageStore.getState().markAsUnsent(convId, messageId, scope);
       }
     };
 
@@ -277,26 +277,19 @@ export const useChatSocket = (
   const sendMessage = (content: string, replyToId?: string) => {
     if (!socket || !isCurrentSession(scope) || !conversationId || !userId) return false;
 
-    // Stop typing immediately when sending
-    stopTyping();
-
-    const tempId = `optimistic_${crypto.randomUUID()}`;
     const convId = conversationId.toString();
     const currentUserId = userId.toString();
+    const { selectedConversationId, replyingTo } = useConversationStore.getState();
+    if (selectedConversationId !== convId) return false;
+    const reply = replyToId && useMessageStore.getState().messages[convId]?.find(row => row._id === replyToId);
+    if (replyToId && (replyingTo?.conversationId !== convId || replyingTo.messageId !== replyToId || !reply || reply.isUnsent)) return false;
+    const optimisticReplyTo = reply ? {
+      id: replyToId, content: reply.content ?? "", senderName: String(reply.senderId?._id ?? reply.senderId) === currentUserId ? "You" : undefined,
+      isUnsent: false,
+    } : undefined;
 
-    // Build a populated replyTo for immediate display (no page-refresh needed).
-    // useConversationStore.getState() is an imperative Zustand call — safe outside render.
-    const replyingTo = useConversationStore.getState().replyingTo;
-    const optimisticReplyTo = replyToId
-      ? replyingTo
-        ? {
-            id:         replyingTo.id ?? replyToId,
-            content:    replyingTo.isUnsent ? "" : (replyingTo.content ?? ""),
-            senderName: replyingTo.isSent ? "You" : undefined,
-            isUnsent:   replyingTo.isUnsent ?? false,
-          }
-        : { id: replyToId, content: "", senderName: undefined, isUnsent: false }
-      : undefined;
+    stopTyping();
+    const tempId = `optimistic_${crypto.randomUUID()}`;
 
     const optimisticMessage = {
       tempId,

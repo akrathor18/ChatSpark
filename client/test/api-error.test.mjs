@@ -624,8 +624,10 @@ test("confirmed withdrawal is terminal for loaded replies, composer and late con
     const reply = { _id: original._id, content: original.content };
     for (const n of [11, 12]) getHistory().addMessage(historyRow(n, { replyTo: reply }));
     getHistory().addMessage(historyRow(13, { replyTo: { ...reply, _id: historyId(99) } }));
-    useConversationStore.setState({ replyingTo: { id: original._id, content: original.content },
-        conversations: [{ conversationId: "A", lastMessageId: original._id, lastMessage: original.content }] });
+    useConversationStore.setState({ conversations: [{ conversationId: "A", lastMessageId: original._id, lastMessage: original.content }] });
+    const target = { conversationId: "A", messageId: original._id };
+    useConversationStore.getState().setReplyingTo(target);
+    useConversationStore.getState().setEditingMessage(target);
     for (let i = 0; i < 2; i++) getHistory().markAsUnsent("A", original._id);
     getHistory().addMessage({ conversationId: "A", tempId: "pending", status: "sending" });
     getHistory().addMessage({ ...original, tempId: "pending" });
@@ -636,6 +638,122 @@ test("confirmed withdrawal is terminal for loaded replies, composer and late con
     assert.equal(rows[2].replyTo.content, original.content);
     assert.equal(useConversationStore.getState().conversations[0].lastMessage, null);
     assert.equal(useConversationStore.getState().replyingTo, null);
+    assert.equal(useConversationStore.getState().editingMessage, null);
+});
+
+test("composer selections clear on conversation transitions and cannot cross conversations", () => {
+    const chat = useConversationStore.getState;
+    const target = { conversationId: "A", messageId: historyId(10) };
+    chat().setSelectedConversationId("A");
+    getHistory().addMessage(historyRow(10));
+    chat().setReplyingTo(target);
+    chat().setEditingMessage(target);
+    chat().setSelectedConversationId("A");
+    assert.equal(chat().replyingTo, target);
+    assert.equal(chat().editingMessage, target);
+    chat().setSelectedConversationId("B");
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+    chat().setReplyingTo(target);
+    chat().setEditingMessage(target);
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+    getHistory().markAsUnsent("A", target.messageId);
+    chat().setSelectedConversationId("A");
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+    assert.equal(getHistory().messages.A[0].content, "");
+    const other = { conversationId: "A", messageId: historyId(11) };
+    chat().setReplyingTo(other);
+    chat().setEditingMessage(other);
+    chat().setSelectedConversationId(null);
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+});
+
+test("withdrawal invalidates retained composer references independently of selection", () => {
+    const chat = useConversationStore.getState;
+    const target = { conversationId: "A", messageId: historyId(10) };
+    const unrelated = { conversationId: "B", messageId: historyId(11) };
+    getHistory().addMessage(historyRow(10));
+    // Model a retained reference from an obsolete selection, independently of transition cleanup.
+    useConversationStore.setState({ selectedConversationId: "B", replyingTo: target, editingMessage: target });
+    getHistory().markAsUnsent("B", target.messageId);
+    assert.equal(chat().replyingTo, target);
+    assert.equal(chat().editingMessage, target);
+    getHistory().markAsUnsent("A", target.messageId);
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+    chat().setReplyingTo(unrelated);
+    chat().setEditingMessage(unrelated);
+    getHistory().markAsUnsent("A", target.messageId);
+    assert.equal(chat().replyingTo, unrelated);
+    assert.equal(chat().editingMessage, unrelated);
+});
+
+test("obsolete session withdrawals cannot mutate replacement composer or message rows", () => {
+    const chat = useConversationStore.getState;
+    const target = { conversationId: "A", messageId: historyId(10) };
+    chat().setSelectedConversationId("A");
+    chat().setReplyingTo(target);
+    chat().setEditingMessage(target);
+    const previous = captureSession();
+    terminateSession();
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+    activateFixture();
+    chat().setSelectedConversationId("A");
+    chat().setReplyingTo(target);
+    chat().setEditingMessage(target);
+    getHistory().addMessage(historyRow(10));
+    getHistory().markAsUnsent("A", target.messageId, previous);
+    chat().invalidateComposer("A", target.messageId, previous);
+    assert.equal(chat().replyingTo, target);
+    assert.equal(chat().editingMessage, target);
+    assert.equal(getHistory().messages.A[0].content, "fixture");
+});
+
+test("confirmed private deletion clears only the viewer's affected composer", () => {
+    const chat = useConversationStore.getState;
+    const target = { conversationId: "A", messageId: historyId(10) };
+    selectHistory("A");
+    getHistory().addMessage(historyRow(10));
+    getHistory().addMessage(historyRow(11, { replyTo: { _id: target.messageId, content: "fixture" } }));
+    getHistory().addMessage(historyRow(12, { conversationId: "B" }));
+    chat().setReplyingTo(target);
+    chat().setEditingMessage(target);
+    getHistory().removeMessage("A", target.messageId);
+    chat().invalidatePreview("A", target.messageId);
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+    assert.equal(getHistory().messages.A[0].replyTo, null);
+    assert.equal(getHistory().messages.B[0].content, "fixture");
+});
+
+test("authoritative history clears composer targets that are hidden or withdrawn", async t => {
+    const chat = useConversationStore.getState;
+    selectHistory("A");
+    const target = { conversationId: "A", messageId: historyId(10) };
+    getHistory().addMessage(historyRow(10));
+    chat().setReplyingTo(target);
+    chat().setEditingMessage(target);
+    let complete;
+    mockHistoryAdapter(t, config => new Promise(resolve => { complete = rows => resolve(historyResponse(historyPage(rows), config)); }));
+    const request = getHistory().fetchMessages("A");
+    await new Promise(resolve => setImmediate(resolve));
+    complete([historyRow(10, { content: "", isUnsent: true }), historyRow(11)]);
+    await request;
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
+    const second = { conversationId: "A", messageId: historyId(11) };
+    chat().setReplyingTo(second);
+    chat().setEditingMessage(second);
+    const hidden = getHistory().fetchMessages("A");
+    await new Promise(resolve => setImmediate(resolve));
+    complete([historyRow(12)]);
+    await hidden;
+    assert.equal(chat().replyingTo, null);
+    assert.equal(chat().editingMessage, null);
 });
 
 test("initial history cannot restore a withdrawn message or quoted plaintext", async t => {

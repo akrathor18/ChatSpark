@@ -1,8 +1,10 @@
-import { captureSession, isCurrentSession, registerPrivateReset } from "@/lib/session";
+import { captureSession, isCurrentSession, registerPrivateReset, type SessionScope } from "@/lib/session";
 import { getApiErrorMessage } from "@/api/api-error";
 import { create } from "zustand";
 import * as conversationService from "@/features/chat/services/conversation.service";
 import * as profileService from "@/features/profile/services/profile.service";
+
+export type ComposerTarget = { conversationId: string; messageId: string };
 
 interface ConversationState {
     conversations: any[];
@@ -23,7 +25,9 @@ interface ConversationState {
     }
     blockedByMe: string[];       // user IDs I have blocked
     blockedMe: string[];         // user IDs who blocked me
-    replyingTo: any | null;      // message being replied to
+    replyingTo: ComposerTarget | null;
+    editingMessage: ComposerTarget | null;
+    invalidateComposer: (conversationId: string, messageId: string, scope?: SessionScope | null) => void;
     invalidatePreview: (conversationId: string, messageId: string) => void;
     fetchConversations: () => Promise<void>;
     createConversation: (userId: string) => Promise<any>;
@@ -43,7 +47,8 @@ interface ConversationState {
     addBlockedMe: (targetId: string) => void;
     removeBlockedMe: (targetId: string) => void;
     isUserBlocked: (userId: string) => boolean;
-    setReplyingTo: (message: any | null) => void;
+    setReplyingTo: (target: ComposerTarget | null) => void;
+    setEditingMessage: (target: ComposerTarget | null) => void;
 }
 
 let listRevision = 0;
@@ -59,14 +64,24 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     blockedByMe: [],
     blockedMe: [],
     replyingTo: null,
+    editingMessage: null,
+
+    invalidateComposer: (conversationId, messageId, scope = captureSession()) => {
+        if (!isCurrentSession(scope)) return;
+        const matches = (target: ComposerTarget | null) =>
+            target?.conversationId === conversationId && target.messageId === messageId;
+        const { replyingTo, editingMessage } = get();
+        if (matches(replyingTo) || matches(editingMessage)) {
+            set({ replyingTo: matches(replyingTo) ? null : replyingTo,
+                editingMessage: matches(editingMessage) ? null : editingMessage });
+        }
+    },
 
     invalidatePreview: (id, target) => {
         const scope = captureSession();
         if (!scope || !isCurrentSession(scope)) return;
+        get().invalidateComposer(id, target, scope);
         const state = get();
-        if (state.selectedConversationId === id && (state.replyingTo?.id ?? state.replyingTo?._id) === target) {
-            set({ replyingTo: null });
-        }
         const row = state.conversations.find(c => c.conversationId === id);
         if (!row && !state.isLoading) return;
         const unrelated = Boolean(row?.lastMessageId && row.lastMessageId !== target);
@@ -170,9 +185,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     },
 
     setSelectedConversationId: (id: string | null) => {
-        const { conversations, userStatus } = get();
+        const { conversations, userStatus, selectedConversationId } = get();
+        const composer = selectedConversationId !== id ? { replyingTo: null, editingMessage: null } : {};
         if (!id) {
-            set({ selectedConversationId: null, selectedConversationUser: null });
+            set({ selectedConversationId: null, selectedConversationUser: null, replyingTo: null, editingMessage: null });
             return;
         }
 
@@ -180,7 +196,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             (conv: any) => conv.conversationId?.toString() === id.toString()
         );
 
-        set({ selectedConversationId: id });
+        set({ selectedConversationId: id, ...composer });
 
         if (selectedConv && selectedConv.user) {
             set({
@@ -239,7 +255,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             ),
             // Clear selection if the deleted chat was selected
             ...(selectedConversationId?.toString() === conversationId.toString()
-                ? { selectedConversationId: null, selectedConversationUser: null }
+                ? { selectedConversationId: null, selectedConversationUser: null, replyingTo: null, editingMessage: null }
                 : {}),
         });
 
@@ -428,8 +444,16 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         return blockedByMe.includes(userId) || blockedMe.includes(userId);
     },
 
-    setReplyingTo: (message: any | null) => {
-        set({ replyingTo: message });
+    setReplyingTo: (target) => {
+        if (!isCurrentSession(captureSession()) || (target && (target.conversationId !== get().selectedConversationId ||
+            !/^[a-f0-9]{24}$/.test(target.messageId)))) return;
+        set({ replyingTo: target });
+    },
+
+    setEditingMessage: (target) => {
+        if (!isCurrentSession(captureSession()) || (target && (target.conversationId !== get().selectedConversationId ||
+            !/^[a-f0-9]{24}$/.test(target.messageId)))) return;
+        set({ editingMessage: target });
     },
 }));
 registerPrivateReset(() => useConversationStore.setState(useConversationStore.getInitialState(), true));

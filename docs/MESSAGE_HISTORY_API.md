@@ -31,7 +31,7 @@ Pagination traverses changing data in deterministic order. It supplies neither a
 
 ## Local browser verification
 
-Build the client, set `CHROME_PATH` to an installed Chromium executable and set `CHATSPARK_HISTORY_BROWSER=1`. From `client/`, run `node test/browser-session.integration.mjs`. The history fixture uses the built client, browser virtualization, and a loopback socket. It supplies disposable session and history responses. It does not exercise production credentials or MongoDB.
+Build the client, set `CHROME_PATH` to an installed Chromium executable and set `CHATSPARK_HISTORY_BROWSER=1`. From `client/`, run `node test/browser-session.integration.mjs`. The history fixture uses the built client, browser virtualization, and a loopback socket. It supplies disposable session and history responses. It opens a fresh authenticated document for each of five runs at a fixed 764 × 472 viewport. Measurements wait for fonts, the committed older page and six consecutive unchanged animation-frame geometry samples. This allows the virtualizer's asynchronous measurement and compensation to settle before evaluating the same canonical anchor and the strict displacement below 8 px. The fixture also exercises live delivery, optimistic confirmation, withdrawal and composer state. It does not exercise production credentials or MongoDB.
 
 ## Browser-facing message fields
 

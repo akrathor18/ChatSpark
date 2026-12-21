@@ -144,11 +144,15 @@ The browser selects cursor mode through the existing gateway. The server returns
 
 The virtual origin moves only for newly prepended rows. Live tail updates preserve the anchor while the user reads older history. See [Message history API](MESSAGE_HISTORY_API.md) for the protocol and rollout.
 
+Virtuoso estimates prepend compensation from measured item sizes. The first row can change height when its date separator moves to an older row, and margins outside measured rows cause accumulated offset error. Message spacing uses padding inside the measured row. Just before an older page commits, the chat records an unaffected visible canonical message and its viewport-relative position. After the virtualizer's geometry settles, the chat corrects its estimated position using the rendered row. The work is scoped to the selected conversation and private generation, bounded by animation frames, and cancelled on user scrolling input or disposal. Ordinary live arrivals do not change the virtual origin or start this correction.
+
 ### Message and summary reads
 
 REST history batches reply population after trimming the pagination lookahead. REST writes and info project explicit message DTOs for the authenticated viewer. Conversation-list summaries use one additional projected message query per nonempty batch of canonical IDs, including a same-conversation check before decrypting the visible text. Existing-conversation lookup uses the same reader. Pagination, conversation ordering, unread counting and stored previews are unchanged. These query counts describe the implementation; production latency has not been measured.
 
 ### Client withdrawal observations
+
+Reply and inline edit selections carry the canonical conversation and message IDs in the existing conversation store. The reply preview reads the current visible message, so selection carries no copied message content. Actual conversation transitions, including clearing the selection, discard both targets while the input draft remains owned by the mounted chat container. A confirmed withdrawal or confirmed private deletion invalidates matching composer references independently of the current selection. The inline edit draft is cleared when its target is invalidated, and delayed edit outcomes are fenced by the existing session and the particular edit selection.
 
 Previously only the original message row changed on unsend. Nested previews, sidebar text and editing state could continue to render the old content. History requests now apply confirmed withdrawals to parent and quoted IDs before committing their page and cursor. Each request has a 512-entry observation limit and discards an overflowing result and performs one fresh authorized read. A second overflow leaves the page retryable. A separate in-memory map remembers up to 512 recent withdrawal IDs across live callbacks and clears on private session reset. After eviction, new socket arrivals require an authorized message-info read fenced by session, socket connection and eviction revision. Withdrawn rows reject late content updates. No browser storage is used.
 

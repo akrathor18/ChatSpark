@@ -1,4 +1,4 @@
-import { captureSession, isCurrentSession, registerPrivateReset } from "@/lib/session";
+import { captureSession, isCurrentSession, registerPrivateReset, type SessionScope } from "@/lib/session";
 import { getApiErrorMessage, normalizeApiError } from "@/api/api-error";
 import { create } from "zustand";
 import { useConversationStore } from "./useConversationStore";
@@ -15,7 +15,7 @@ interface MessageState {
     addMessage: (msg: any) => void;
     updateMessage: (conversationId: string, messageId: string, updates: any) => void;
     removeMessage: (conversationId: string, messageId: string) => void;
-    markAsUnsent: (conversationId: string, messageId: string) => void;
+    markAsUnsent: (conversationId: string, messageId: string, scope?: SessionScope | null) => void;
 }
 
 const MESSAGES_LIMIT = 50;
@@ -158,6 +158,15 @@ export const useMessageStore = create<MessageState>((set, get) => {
                     } },
                 };
             });
+            if (ownsRequest() && !older) {
+                const chat = useConversationStore.getState();
+                const rows = get().messages[id] ?? [];
+                for (const target of [chat.replyingTo, chat.editingMessage]) {
+                    if (target?.conversationId === id && !rows.some(row => row._id === target.messageId && !row.isUnsent)) {
+                        chat.invalidateComposer(id, target.messageId, scope);
+                    }
+                }
+            }
         } catch (error) {
             if (!ownsRequest()) return;
             const failure = normalizeApiError(error);
@@ -303,10 +312,10 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 };
             }),
 
-        markAsUnsent: (conversationIdInput, messageId) =>
+        markAsUnsent: (conversationIdInput, messageId, scope = captureSession()) =>
             set((state) => {
                 const conversationId = conversationIdInput?.toString();
-                if (!conversationId) return state;
+                if (!conversationId || !isCurrentSession(scope)) return state;
 
                 withdrawals.set(messageId, conversationId);
                 if (withdrawals.size > MAX_OBSERVATIONS) {
