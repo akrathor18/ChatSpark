@@ -53,6 +53,40 @@ interface ConversationState {
 
 let listRevision = 0;
 let pendingRefresh: { signal: AbortSignal; ids: Set<string> } | undefined;
+
+// Every returned participant is authoritative for lastSeen, including omission.
+function reconcilePresence(state: ConversationState, rows: any[]) {
+    const userStatus = { ...state.userStatus };
+    let selectedConversationUser = state.selectedConversationUser;
+    const timestamps = new Map<string, string | undefined>();
+    for (const row of rows) {
+        for (const participant of Array.isArray(row.user) ? row.user : [row.user]) {
+            if (!participant?._id) continue;
+            const id = String(participant._id);
+            const lastSeen = participant.lastSeen ?? undefined;
+            timestamps.set(id, lastSeen);
+            if (userStatus[id]) userStatus[id] = { ...userStatus[id], lastSeen };
+            if (String(selectedConversationUser?.user?.id) === id) {
+                selectedConversationUser = { ...selectedConversationUser,
+                    user: { ...selectedConversationUser.user, lastSeen } };
+            }
+        }
+    }
+    const refreshParticipant = (participant: any) => {
+        const id = String(participant?._id);
+        if (!timestamps.has(id) || participant.lastSeen === timestamps.get(id)) return participant;
+        return { ...participant, lastSeen: timestamps.get(id) };
+    };
+    const conversations = state.conversations.map(row => {
+        if (Array.isArray(row.user)) {
+            const users = row.user.map(refreshParticipant);
+            return users.every((user: any, index: number) => user === row.user[index]) ? row : { ...row, user: users };
+        }
+        const user = refreshParticipant(row.user);
+        return user === row.user ? row : { ...row, user };
+    });
+    return { userStatus, selectedConversationUser, conversations };
+}
 export const useConversationStore = create<ConversationState>((set, get) => ({
     conversations: [],
     selectedConversationId: null,
@@ -110,11 +144,14 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
                 const rows = Array.isArray(response) ? response : response?.data;
                 if (!Array.isArray(rows)) return;
                 const previews = new Map(rows.map(row => [row.conversationId, row.lastMessage]));
-                set(state => ({ conversations: state.conversations.map(conv => {
-                    if (!batch.ids.has(conv.conversationId) || conv.lastMessage !== null ||
-                        !previews.has(conv.conversationId)) return conv;
-                    return { ...conv, lastMessage: previews.get(conv.conversationId) };
-                }) }));
+                set(state => {
+                    const presence = reconcilePresence(state, rows);
+                    return { ...presence, conversations: presence.conversations.map(conv => {
+                        if (!batch.ids.has(conv.conversationId) || conv.lastMessage !== null ||
+                            !previews.has(conv.conversationId)) return conv;
+                        return { ...conv, lastMessage: previews.get(conv.conversationId) };
+                    }) };
+                });
             } catch { /* Keep an uncertain preview suppressed until a successful read. */ }
         });
     },
@@ -134,10 +171,11 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
                 ? res 
                 : (Array.isArray(res?.data) ? res.data : []);
 
-            set({
+            set(state => ({
+                ...reconcilePresence(state, conversationList),
                 conversations: conversationList,
                 isLoading: false,
-            });
+            }));
 
         } catch (error) {
             if (!isCurrentSession(scope) || revision !== listRevision) return;
@@ -170,10 +208,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
                 unreadCount: 0
             };
 
-            set((state) => ({
-                conversations: [formattedConv, ...state.conversations],
-                isLoading: false,
-            }));
+            set(state => {
+                const presence = reconcilePresence(state, [formattedConv]);
+                return { ...presence, conversations: [formattedConv, ...presence.conversations], isLoading: false };
+            });
 
             return newConv;
         } catch (error) {

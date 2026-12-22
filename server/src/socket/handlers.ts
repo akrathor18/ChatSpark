@@ -7,6 +7,7 @@ import { emitMessageToViewers, getConversationRecipientRooms } from "./conversat
 import { Message } from "../models/message.model.js";
 import { User } from "../models/user.model.js";
 import { replyPopulation } from "../utils/messageDto.js";
+import { presenceEnabled } from "../utils/presencePrivacy.js";
 import {
   sendMessageThrottle,
   typingThrottle,
@@ -37,10 +38,10 @@ export const registerHandlers = (io: Server, socket: Socket) => {
       socket.emit("rate_limited", { event: "register_user", retryAfter: retryAfterMs });
       return { ok: false, code: "RATE_LIMITED", retryAfterMs };
     }
-    const user = await User.findById(userId).select("privacySettings");
+    const user = await User.findById(userId).select("privacySettings").lean();
     if (!user || !valid()) return { ok: false, code: "SESSION_INVALID" };
     const privacy = {
-      showOnlineStatus: user.privacySettings?.showOnlineStatus !== false,
+      showOnlineStatus: presenceEnabled(user.privacySettings),
       readReceipts: user.privacySettings?.readReceipts !== false,
     };
     const room = `user_${userId}`;

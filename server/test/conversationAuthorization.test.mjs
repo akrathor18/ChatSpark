@@ -26,7 +26,7 @@ function matches(row, filter) {
     if (value instanceof Date) return actual.getTime() === value.getTime();
     if (value?.$in) return value.$in.some(id => String(id) === String(actual));
     if (value?.$nin) return !actual.some(id => value.$nin.some(excluded => String(excluded) === String(id)));
-    if (value && "$ne" in Object(value)) return actual !== value.$ne;
+    if (value && "$ne" in Object(value)) return String(actual) !== String(value.$ne);
     return String(actual) === String(value);
   });
 }
@@ -439,4 +439,64 @@ test("conversation list exposes only the authenticated membership window with sa
   assert.equal(options.limit, 20);
   assert.deepEqual(options.sort, { updatedAt: -1 });
   assert.doesNotMatch(JSON.stringify(summary), /obsolete private preview|deletedFor|cipherText|authTag/);
+});
+
+test("conversation responses apply bilateral presence privacy and omit unknown settings", async t => {
+  const { getUserConversationsService, createConversationService } = await import("../dist/services/conversation.service.js");
+  conversations[0].type = "direct";
+  const timestamp = new Date("2026-12-01T12:00:00Z");
+  users[1].lastSeen = timestamp;
+  t.mock.method(Message.collection, "countDocuments", async () => 7);
+  for (const [viewer, subject, visible] of [[true, true, true], [true, false, false], [false, true, false], [true, undefined, false], [undefined, true, false]]) {
+    users[0].privacySettings = viewer === undefined ? undefined : { showOnlineStatus: viewer };
+    users[1].privacySettings = subject === undefined ? undefined : { showOnlineStatus: subject };
+    const [summary] = await getUserConversationsService(ids.alice, 1, 20);
+    const existing = await createConversationService(ids.alice, ids.bob);
+    for (const row of [summary, existing]) {
+      assert.equal(String(row.user._id), ids.bob);
+      assert.equal(row.user.name, ids.bob);
+      assert.equal(row.user.lastSeen?.toISOString(), visible ? timestamp.toISOString() : undefined);
+      assert.ok(!Object.hasOwn(row.user, "privacySettings"));
+    }
+    assert.equal(summary.unreadCount, 7);
+  }
+  users[0].privacySettings = { showOnlineStatus: true };
+  users[1].privacySettings = { showOnlineStatus: true };
+  User.collection.findOne.mock.mockImplementation(async () => { throw new Error("viewer lookup unavailable"); });
+  const [summary] = await getUserConversationsService(ids.alice);
+  assert.equal(summary.user.lastSeen, undefined);
+});
+
+test("registration and presence snapshots fail closed for missing settings and require reciprocal opt-in", async () => {
+  const members = [true, false, undefined].map(showOnlineStatus => ({ _id: new Types.ObjectId(),
+    privacySettings: showOnlineStatus === undefined ? undefined : { showOnlineStatus } }));
+  users.push(...members);
+  const emitted = [];
+  const io = { to: room => ({ emit: (event, data) => emitted.push({ room, event, data }) }) };
+  const sockets = members.map(member => {
+    const handlers = new Map();
+    const socket = { id: String(member._id), connected: true, data: { userId: String(member._id), sessionExpiresAt: Date.now() + 60000 },
+      on: (event, handler) => handlers.set(event, handler), join: async () => {}, emit: () => {},
+      request: (event, ...args) => handlers.get(event)(...args) };
+    registerHandlers(io, socket);
+    return socket;
+  });
+  try {
+    for (const socket of sockets) await socket.request("register_user", result => assert.equal(result.ok, true));
+    for (const [index, socket] of sockets.entries()) {
+      await socket.request("get_online_users", snapshot => {
+        assert.equal(snapshot.ok, true);
+        if (index !== 0) assert.deepEqual(snapshot.users, []);
+        else {
+          assert.ok(snapshot.users.includes(sockets[0].id));
+          assert.ok(!snapshot.users.includes(sockets[1].id));
+          assert.ok(!snapshot.users.includes(sockets[2].id));
+        }
+      });
+    }
+    assert.ok(!emitted.some(packet => [sockets[1].id, sockets[2].id].includes(packet.data.userId)));
+  } finally {
+    for (const socket of sockets) await socket.request("disconnect");
+  }
+  assert.ok(!emitted.some(packet => [sockets[1].id, sockets[2].id].includes(packet.data.userId)));
 });

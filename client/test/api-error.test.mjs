@@ -487,6 +487,99 @@ const selectHistory = id => useConversationStore.setState({ selectedConversation
 const historyResponse = (data, config) => ({ data, config, status: 200, headers: new AxiosHeaders() });
 const mockHistoryAdapter = (t, impl) => (api.defaults.adapter = t.mock.fn(impl));
 
+test("authoritative participant omission clears selected and cached last-seen timestamps", async t => {
+    const chat = useConversationStore.getState;
+    const timestamp = "2026-12-01T12:00:00.000Z";
+    const participant = { _id: accountId, name: "Peer", lastSeen: timestamp };
+    useConversationStore.setState({ conversations: [{ conversationId: "A", user: participant }],
+        selectedConversationId: "A", selectedConversationUser: { user: { id: accountId, lastSeen: timestamp } } });
+    chat().setUserOnline(accountId, false, timestamp);
+    const { lastSeen, ...hidden } = participant;
+    mockHistoryAdapter(t, async config => historyResponse({ data: [{ conversationId: "A", user: hidden }] }, config));
+    await chat().fetchConversations();
+    assert.equal(chat().selectedConversationUser.user.lastSeen, undefined);
+    assert.equal(chat().userStatus[accountId].lastSeen, undefined);
+    assert.equal(chat().conversations[0].user.lastSeen, undefined);
+    mockHistoryAdapter(t, async config => historyResponse({ data: [{ conversationId: "A", user: { ...hidden, lastSeen } }] }, config));
+    await chat().fetchConversations();
+    assert.equal(chat().selectedConversationUser.user.lastSeen, timestamp);
+    // Existing-conversation lookup must also clear previously retained participant copies.
+    useConversationStore.setState({ conversations: [...chat().conversations, { conversationId: "B", user: participant }] });
+    mockHistoryAdapter(t, async config => historyResponse({ data: { conversationId: "A", user: hidden } }, config));
+    await chat().createConversation(accountId);
+    assert.ok(chat().conversations.every(row => row.user.lastSeen === undefined));
+    assert.equal(chat().selectedConversationUser.user.lastSeen, undefined);
+});
+
+const { loadMessageInfo } = await import("../features/chat/services/messageInfoRequest.ts");
+
+test("late withdrawn info A and stale errors cannot affect B or a reopened A", async () => {
+    const a = { conversationId: "A", messageId: historyId(1) };
+    const b = { conversationId: "A", messageId: historyId(2) };
+    const reopened = { ...a };
+    let owner = a;
+    const results = [];
+    const pending = [];
+    const start = target => loadMessageInfo(target, captureSession(), new AbortController().signal,
+        () => owner === target, result => results.push(result), () => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+    const dto = target => ({ _id: target.messageId, conversationId: target.conversationId, content: "fixture" });
+    const first = start(a);
+    owner = null; // confirmed unsend or private deletion closes A
+    owner = b;
+    const second = start(b);
+    pending[0].resolve(dto(a));
+    await first;
+    assert.deepEqual(results, []); // B remains loading
+    owner = reopened;
+    const third = start(reopened);
+    pending[1].reject(new Error("obsolete failure"));
+    await second;
+    assert.deepEqual(results, []);
+    pending[2].resolve(dto(reopened));
+    await third;
+    assert.deepEqual(results, [{ status: "success", info: dto(reopened) }]);
+});
+
+test("message info ignores closure, aborted Strict Mode attempts and session replacement; rejects mismatches", async () => {
+    const target = { conversationId: "A", messageId: historyId(5) };
+    const dto = { _id: target.messageId, conversationId: target.conversationId, content: "fixture" };
+    for (const reason of ["close", "abort", "session", "wrong message", "wrong conversation", "withdrawn"]) {
+        const results = [];
+        const controller = new AbortController();
+        let owned = true;
+        let release;
+        const task = loadMessageInfo(target, captureSession(), controller.signal, () => owned,
+            result => results.push(result), () => new Promise(resolve => { release = resolve; }));
+        if (reason === "close") owned = false;
+        if (reason === "abort") controller.abort();
+        if (reason === "session") { terminateSession(); activateFixture(); }
+        release({ ...dto, ...(reason === "wrong message" && { _id: historyId(6) }),
+            ...(reason === "wrong conversation" && { conversationId: "B" }), ...(reason === "withdrawn" && { isUnsent: true }) });
+        await task;
+        assert.deepEqual(results, ["close", "abort", "session"].includes(reason) ? [] : [{ status: "error" }]);
+    }
+});
+
+test("message info completion is rejected when its canonical row is withdrawn or privately removed", async () => {
+    selectHistory("A");
+    for (const [index, remove] of [false, true].entries()) {
+        const row = historyRow(index + 20);
+        getHistory().addMessage(row);
+        const target = { conversationId: "A", messageId: row._id };
+        let finish;
+        const results = [];
+        const ownsVisibleRow = () => useConversationStore.getState().selectedConversationId === target.conversationId &&
+            getHistory().messages.A.some(message => message._id === target.messageId && !message.isUnsent);
+        const task = loadMessageInfo(target, captureSession(), new AbortController().signal, ownsVisibleRow,
+            result => results.push(result), () => new Promise(resolve => { finish = resolve; }));
+        if (remove) getHistory().removeMessage("A", row._id);
+        else getHistory().markAsUnsent("A", row._id);
+        finish(row);
+        await task;
+        assert.deepEqual(results, []);
+    }
+});
+
 test("cursor pagination merges current live state, observations and optimistic confirmations", async t => {
     selectHistory("A");
     const initial = historyRows(101, 150);

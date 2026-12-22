@@ -162,7 +162,7 @@ export default function ChatPage() {
     return {
       ...selectedConversationUser.user,
       isOnline: status?.online ?? false,
-      lastSeen: status?.lastSeen,
+      lastSeen: status ? status.lastSeen : selectedConversationUser.user.lastSeen,
     };
   }, [selectedConversationUser, userStatus]);
 

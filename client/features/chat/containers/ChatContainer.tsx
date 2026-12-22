@@ -1,9 +1,10 @@
 "use client"
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
-import { useState, useRef, useEffect, useCallback } from "react"
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react"
 import { ChatWindow as ChatWindowLayout } from "../components/chat-window"
 import { MessageInfoModal } from "../components/message-info-modal"
+import type { MessageInfoTarget } from "../services/messageInfoRequest"
 import { useConversationStore } from "../store/useConversationStore"
 import { INITIAL_HISTORY_INDEX, useMessageStore } from "../store/useMessageStore"
 import { useChatSocket } from "../hooks/useChatSocket"
@@ -71,11 +72,30 @@ export function ChatContainer({
 }: ChatContainerProps) {
     // ── State ──────────────────────────────────────────────────────────────────
     const [inputValue, setInputValue] = useState("")
-    const [infoMessageId, setInfoMessageId] = useState<string | null>(null)
-    const [isInfoOpen, setIsInfoOpen] = useState(false)
+    const [infoTarget, setInfoTarget] = useState<(MessageInfoTarget & { opening: number }) | null>(null)
+    const infoOwner = useRef<typeof infoTarget>(null)
+    const nextOpening = useRef(0)
     const { typingUsers, selectedConversationId, replyingTo, setReplyingTo } = useConversationStore();
     const { fetchMessages, fetchOlderMessages, history, isLoading, error, removeMessage, updateMessage } = useMessageStore();
     const pagination = selectedConversationId ? history[selectedConversationId] : undefined;
+    const ownsInfo = useCallback((target: MessageInfoTarget) => {
+        return infoOwner.current === target && useConversationStore.getState().selectedConversationId === target.conversationId &&
+            Boolean(useMessageStore.getState().messages[target.conversationId]?.some(row => row._id === target.messageId && !row.isUnsent));
+    }, []);
+    const closeInfo = useCallback((target: MessageInfoTarget) => {
+        if (infoOwner.current !== target) return;
+        infoOwner.current = null;
+        setInfoTarget(null);
+    }, []);
+    useLayoutEffect(() => {
+        const invalidate = () => {
+            const target = infoOwner.current;
+            if (target && !ownsInfo(target)) closeInfo(target);
+        };
+        const selection = useConversationStore.subscribe(invalidate);
+        const history = useMessageStore.subscribe(invalidate);
+        return () => { selection(); history(); };
+    }, [ownsInfo, closeInfo]);
     const replyMessage = replyingTo?.conversationId === selectedConversationId
         ? messages.find(message => message.id === replyingTo?.messageId && !message.isUnsent)
         : undefined;
@@ -265,9 +285,12 @@ export function ChatContainer({
     }, [selectedConversationId])
 
     const handleMessageInfo = useCallback((messageId: string) => {
-        setInfoMessageId(messageId)
-        setIsInfoOpen(true)
-    }, [])
+        if (!selectedConversationId || !isCurrentSession(captureSession()) ||
+            !useMessageStore.getState().messages[selectedConversationId]?.some(row => row._id === messageId && !row.isUnsent)) return;
+        const target = { conversationId: selectedConversationId, messageId, opening: ++nextOpening.current };
+        infoOwner.current = target;
+        setInfoTarget(target);
+    }, [selectedConversationId])
 
     return (
         <>
@@ -305,11 +328,11 @@ export function ChatContainer({
                 onMessageInfo={handleMessageInfo}
                 onEditMessage={handleEditMessage}
             />
-            <MessageInfoModal
-                messageId={infoMessageId}
-                open={isInfoOpen && messages.some(message => message.id === infoMessageId && !message.isUnsent)}
-                onOpenChange={setIsInfoOpen}
-            />
+            {infoTarget && infoTarget.conversationId === selectedConversationId &&
+                messages.some(message => message.id === infoTarget.messageId && !message.isUnsent) && (
+                <MessageInfoModal key={infoTarget.opening} target={infoTarget} ownsOpening={ownsInfo}
+                    onOpenChange={open => { if (!open) closeInfo(infoTarget); }} />
+            )}
         </>
     )
 }

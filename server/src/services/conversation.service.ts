@@ -6,8 +6,19 @@ import { ConversationMember } from "../models/conversationMembers.model.js";
 import { Message } from "../models/message.model.js";
 import { isBlockedService } from "./block.service.js";
 import { messageText } from "../utils/messageDto.js";
+import { User } from "../models/user.model.js";
+import { presenceEnabled } from "../utils/presencePrivacy.js";
 
 import mongoose from "mongoose";
+
+async function viewerAllowsPresence(userId: string) {
+  try {
+    const viewer = await User.findById(userId).select("privacySettings.showOnlineStatus").lean();
+    return presenceEnabled(viewer?.privacySettings);
+  } catch {
+    return false;
+  }
+}
 
 export async function canonicalPreviews(conversations: { _id: mongoose.Types.ObjectId; lastMessageId?: mongoose.Types.ObjectId | null }[], viewer: string) {
   const ids = conversations.flatMap(row => row.lastMessageId ? [row.lastMessageId] : []);
@@ -69,11 +80,11 @@ export const createConversationService = async (
     const otherMember = await ConversationMember.findOne({
       conversationId: conversation._id,
       userId: { $ne: currentUserId },
-    }).populate("userId", "name username avatar lastSeen");
+    }).populate("userId", "name username avatar lastSeen privacySettings.showOnlineStatus").lean();
 
     return {
       conversationId: conversation._id,
-      user: toConversationParticipant(otherMember?.userId),
+      user: toConversationParticipant(otherMember?.userId, await viewerAllowsPresence(currentUserId)),
       type: conversation.type,
       lastMessage: (await canonicalPreviews([conversation], currentUserId)).get(String(conversation._id)) ?? null,
       lastMessageAt: conversation.lastMessageAt,
@@ -124,11 +135,11 @@ export const createConversationService = async (
     const otherMember = await ConversationMember.findOne({
       conversationId: newConversation._id,
       userId: userId,
-    }).populate("userId", "name username email avatar lastSeen");
+    }).populate("userId", "name username email avatar lastSeen privacySettings.showOnlineStatus").lean();
 
     return {
       conversationId: newConversation._id,
-      user: toConversationParticipant(otherMember?.userId),
+      user: toConversationParticipant(otherMember?.userId, await viewerAllowsPresence(currentUserId)),
       type: newConversation.type,
       lastMessage: null,
       lastMessageAt: null,
@@ -160,7 +171,7 @@ export const getUserConversationsService = async (userId: string, page = 1, limi
   }, {});
 
   // Query 2: get conversations + other members in parallel
-  const [conversations, members] = await Promise.all([
+  const [conversations, members, viewerVisible] = await Promise.all([
     Conversation.find({
       _id: { $in: conversationIds },
       "deletedFor.user": { $ne: userId },
@@ -173,15 +184,16 @@ export const getUserConversationsService = async (userId: string, page = 1, limi
       conversationId: { $in: conversationIds },
       userId: { $ne: userId },
     })
-      .populate("userId", "name username email avatar lastSeen")
+      .populate("userId", "name username email avatar lastSeen privacySettings.showOnlineStatus")
       .lean(),
+    viewerAllowsPresence(userId),
   ]);
 
   // Group members by conversationId (supports group chats)
   const memberMap = members.reduce<Record<string, any[]>>((acc, m) => {
     const key = m.conversationId.toString();
     if (!acc[key]) acc[key] = [];
-    acc[key].push(toConversationParticipant(m.userId));
+    acc[key].push(toConversationParticipant(m.userId, viewerVisible));
     return acc;
   }, {});
 

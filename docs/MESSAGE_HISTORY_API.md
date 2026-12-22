@@ -35,6 +35,8 @@ Build the client, set `CHROME_PATH` to an installed Chromium executable and set 
 
 ## Browser-facing message fields
 
+Message Info (`GET /api/gateway/messages/:messageId/info`) is a separate authorized read. The browser accepts a result only for the current dialog opening and matching canonical `_id` and `conversationId`. Closing, changing the conversation or message, confirmed withdrawal, removal from the visible history, or session termination invalidates the opening and aborts its request. Obsolete completions cannot publish content, errors or loading changes. Closing on an optimistic local Delete for me removal does not establish a server-confirmed withdrawal.
+
 The message DTO returns `_id` and `conversationId` for identity, ordering and routing, `senderId` for attribution, and plaintext `content` for display. It returns `status` for persisted delivery/read state, `isEdited`, `editedAt` and `isUnsent` for mutation state, and `createdAt` and `updatedAt` for timing. Message info may populate the sender with ID, name and avatar. The optional socket confirmation correlation field is `tempId`.
 
 A visible `replyTo` contains only `_id`, `senderId`, `content` and `isUnsent`. Missing, foreign and viewer-hidden targets yield `null`; visible unsent targets have empty content. A hidden parent is excluded from history and message info returns 404. Missing, foreign and viewer-hidden targets for a new reply receive the same rejection. Stored relationships and deletion lists remain internal. Both history envelopes and cursor boundaries are unchanged.

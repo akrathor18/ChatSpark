@@ -237,6 +237,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
     let releaseOlder;
     let socket;
     let sent;
+    const pendingInfo = new Map();
     const server = createServer((req, res) => {
         const url = new URL(req.url, "http://127.0.0.1");
         const pathname = url.pathname.replace(/\/$/, "");
@@ -247,6 +248,11 @@ test("Chromium keeps a visible message anchored while older history and a live m
             conversationId, user: { _id: peerId, name: "History peer", username: "peer" }, lastMessage: "opening",
         }, { conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" } }] });
         if (pathname === "/api/gateway/auth/socket-ticket") return send({ ticket: "fixture-only" });
+        const infoMatch = pathname.match(/^\/api\/gateway\/messages\/([a-f0-9]{24})\/info$/);
+        if (infoMatch) {
+            pendingInfo.set(infoMatch[1], send);
+            return;
+        }
         if (pathname === "/api/gateway/messages/" + otherConversationId) {
             return send({ messages: [{ ...row(200), conversationId: otherConversationId, content: "Other conversation" }], hasMore: false, nextCursor: null });
         }
@@ -381,7 +387,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         // The desktop menu is used for actual composer actions after the anchoring measurement.
         await page.viewport(1100, 700);
         await until(() => page('window.innerWidth === 1100'));
-        const select = name => page(`[...document.querySelectorAll('aside button')].find(el => el.innerText.includes(${JSON.stringify(name)})).click(); true`);
+        const select = name => page.mouse(`[...document.querySelectorAll('aside button')].find(el => el.innerText.includes(${JSON.stringify(name)}))`, true);
         const draft = 'textarea[placeholder="Type a message..."]';
         const setDraft = text => page(`(() => { const el = document.querySelector(${JSON.stringify(draft)}); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ${JSON.stringify(text)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
         const openMenu = async (id, action) => {
@@ -425,10 +431,43 @@ test("Chromium keeps a visible message anchored while older history and a live m
         socket.emit("message_unsent", { conversationId, messageId: replyTarget._id });
         await until(() => page('!document.querySelector("aside").innerText.includes("retained composer fixture")'), 150, "Nonselected withdrawal invalidates preview");
         await select("@peer");
-        await until(() => page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("history message 100")'), 150, "Return to original conversation");
+        try {
+            await until(() => page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("history message 100")'), 150, "Return to original conversation");
+        } catch (error) {
+            console.log("Return diagnostic", await page(`(() => { const scroller = document.querySelector('[data-virtuoso-scroller]');
+                return { header: document.querySelector('main header')?.innerText, sidebar: document.querySelector('aside')?.innerText,
+                    scrollTop: scroller?.scrollTop, scrollHeight: scroller?.scrollHeight, rows: scroller?.innerText.slice(0, 600) }; })()`));
+            throw error;
+        }
         assert.equal(await page('document.querySelector("main").innerText.includes("Replying")'), false);
         assert.equal(await page('document.body.innerText.includes("retained composer fixture")'), false);
         assert.equal(await page(`document.querySelector(${JSON.stringify(draft)}).value`), "ordinary text draft");
+        if (run === 1) {
+            const a = { ...row(106), content: "obsolete info fixture" };
+            const b = { ...row(107), content: "current info fixture" };
+            socket.emit("receive_message", a);
+            socket.emit("receive_message", b);
+            await until(() => page('document.querySelector("aside")?.innerText.includes("current info fixture")'), 150, "Info target delivery");
+            // Returning to a conversation can retain a reading position. Scroll to the received rows before opening their menu.
+            await page('(() => { const scroller = document.querySelector("[data-virtuoso-scroller]"); scroller.scrollTop = scroller.scrollHeight; return true; })()');
+            await until(() => page(`Boolean(document.querySelector('[data-message-id="${b._id}"]'))`), 150, "Info targets visible");
+            await openMenu(a._id, "Info");
+            await until(() => pendingInfo.has(a._id), 150, "Info A pending");
+            socket.emit("message_unsent", { conversationId, messageId: a._id });
+            await until(() => page('!document.querySelector(\'[role="dialog"]\')'), 150, "Withdrawn info closed");
+            await openMenu(b._id, "Info");
+            await until(() => pendingInfo.has(b._id), 150, "Info B pending");
+            pendingInfo.get(a._id)(a);
+            await page("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+            assert.equal(await page('document.querySelector(\'[role="dialog"]\').innerText.includes("Loading info...")'), true);
+            assert.equal(await page('document.querySelector(\'[role="dialog"]\').innerText.includes("obsolete info fixture")'), false);
+            pendingInfo.get(b._id)(b);
+            await until(() => page('document.querySelector(\'[role="dialog"]\')?.innerText.includes("current info fixture")'), 150, "Info B displayed");
+            await page.mouse('document.querySelector(\'[role="dialog"] [data-slot="dialog-close"]\')', true);
+            await until(() => page('!document.querySelector(\'[role="dialog"]\')'), 150, "Info B closed");
+            console.log("Delayed Message Info withdrawal race passed");
+        }
+
         console.log(`History run ${run}: withdrawal, optimistic confirmation and composer assertions completed`);
     });
 });

@@ -86,6 +86,8 @@ Any future private persistence must observe this termination before opening acco
 
 **Observed:** Socket handlers gate online status, typing, and read receipts based on privacy settings. The read-receipt logic checks both reader and sender settings. Typing and receipt events are scoped to current conversation members. Preserve these checks when changing realtime behavior.
 
+Conversation REST presence now requires explicit opt-in on both sides using the same presence predicate as socket registration. Projections are lean so missing policy settings do not acquire a default during hydration. Hidden `lastSeen` is omitted, with no participant privacy settings returned. The intentionally public username profile uses the subject's opt-in and returns a false online flag for hidden profiles. Its existing `privacySettings.showOnlineStatus` field reflects public visibility only. The authenticated self-profile contract is unchanged. Socket policy continues to be registration-scoped; live setting propagation across existing connections remains a limitation.
+
 ### Multi-socket presence
 
 **Observed:** The server tracks socket IDs per user in an in-memory map and only broadcasts offline when the last socket disconnects. This map is process-local; do not assume it coordinates presence across multiple server instances.

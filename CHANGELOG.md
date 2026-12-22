@@ -20,6 +20,8 @@ in this file.
 - Debounce username availability checks and cancel superseded requests in profile and onboarding.
 
 ### Security
+- Enforce presence privacy in conversation and public-profile responses, and clear retained timestamps when authoritative participant data omits them.
+- Bind Message Info requests and their rendered results to the current conversation, message, opening and session.
 - Scope reply and inline edit selections to canonical conversation and message IDs, and invalidate affected composer state on confirmed withdrawal or private deletion.
 - Clear confirmed withdrawn text from loaded messages, reply previews and affected sidebar and composer state, including history requests already in flight.
 - Allowlist message and reply fields, enforce viewer-specific reply visibility in REST and socket payloads, and resolve conversation previews from visible canonical messages.

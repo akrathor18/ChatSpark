@@ -257,7 +257,7 @@ export const deleteAccount = async (userId: string, onCommitted: () => void) => 
 
 export const getUserByUsernameService = async (username: string) => {
     const user = await User.findOne({ username: username.toLowerCase() })
-        .select("_id username name avatar bio isOnline lastSeen createdAt privacySettings");
+        .select("_id username name avatar bio isOnline lastSeen createdAt privacySettings.showOnlineStatus").lean();
 
     if (!user) {
         throw new AppError("User not found", 404);

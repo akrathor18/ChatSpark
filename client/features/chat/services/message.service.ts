@@ -56,8 +56,8 @@ export const deleteMessageForMe = async (messageId: string) => {
     return api.patch(`/messages/${messageId}/delete-for-me`);
 }
 
-export const getMessageInfo = async (messageId: string) => {
-    return api.get<unknown, HistoryRow>(`/messages/${messageId}/info`);
+export const getMessageInfo = async (messageId: string, options?: { signal: AbortSignal; scope: SessionScope }) => {
+    return api.get<unknown, HistoryRow>(`/messages/${messageId}/info`, options && { signal: options.signal, sessionScope: options.scope });
 }
 
 export const editMessage = async (messageId: string, content: string) => {

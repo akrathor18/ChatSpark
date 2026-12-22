@@ -1,4 +1,6 @@
-﻿import type { IUser } from "../models/user.model.js";
+import type { IUser } from "../models/user.model.js";
+
+import { presenceEnabled } from "./presencePrivacy.js";
 
 export function toPrivacySettings(settings: IUser["privacySettings"] | undefined) {
     return settings && {
@@ -37,21 +39,23 @@ export function toUserSummary(user: unknown) {
     return { _id, username, name, avatar };
 }
 
-export function toConversationParticipant(user: unknown) {
+export function toConversationParticipant(user: unknown, viewerAllowsPresence = false) {
     if (!user) return null;
-    const { email, lastSeen } = user as Partial<IUser>;
-    return { ...toUserSummary(user), email, lastSeen };
+    const { email, lastSeen, privacySettings } = user as Partial<IUser>;
+    return { ...toUserSummary(user), email,
+        ...(viewerAllowsPresence && presenceEnabled(privacySettings) && { lastSeen }) };
 }
 
-export function toPublicProfile(user: IUser) {
+export function toPublicProfile(user: Pick<IUser, "_id" | "name" | "username" | "avatar" | "bio" | "isOnline" | "lastSeen" | "createdAt" | "privacySettings">) {
+    const visible = presenceEnabled(user.privacySettings);
     return {
         ...toUserSummary(user),
         bio: user.bio,
-        isOnline: user.isOnline,
-        lastSeen: user.lastSeen,
+        isOnline: visible && user.isOnline,
+        ...(visible && { lastSeen: user.lastSeen }),
         createdAt: user.createdAt,
-        privacySettings: user.privacySettings && {
-            showOnlineStatus: user.privacySettings.showOnlineStatus,
+        privacySettings: {
+            showOnlineStatus: visible,
         },
     };
 }

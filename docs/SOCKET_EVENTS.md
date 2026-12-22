@@ -60,6 +60,7 @@ The client hook listens for:
 - Validate conversation membership before joining rooms and before any event that reads or mutates conversation data.
 - Preserve block checks, privacy reciprocity, and rate limiting.
 - Preserve multi-socket presence behavior: a user is only treated as offline after their final socket disconnects.
+- Presence registration uses the same explicit opt-in check as conversation and public profile serialization. Missing policy data is treated as hidden. Authenticated presence requires both the source and recipient to opt in; snapshot and broadcast checks continue to use the existing process-local registration state. The current privacy-setting update writes the database and updates the caller's profile, while registered socket policy refresh occurs at registration/reconnect. Previously delivered presence cannot be recalled, and propagation to already-connected sockets can lag a settings change.
 - When changing `send_message`, preserve optimistic `tempId` reconciliation and ensure failure paths are communicated to the sender.
 - Keep event payload changes synchronized across server handlers and client listeners/call sites.
 

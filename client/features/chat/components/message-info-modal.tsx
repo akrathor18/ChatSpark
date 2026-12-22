@@ -1,5 +1,5 @@
 "use client"
-import { captureSession, isCurrentSession } from "@/lib/session";
+import { captureSession } from "@/lib/session";
 
 import { useState, useEffect, memo } from "react"
 import {
@@ -17,36 +17,25 @@ import {
   Undo2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import * as messageService from "../services/message.service"
+import { loadMessageInfo, type MessageInfoResult, type MessageInfoTarget } from "../services/messageInfoRequest"
 
 interface MessageInfoModalProps {
-  messageId: string | null
-  open: boolean
+  target: MessageInfoTarget
+  ownsOpening: (target: MessageInfoTarget) => boolean
   onOpenChange: (open: boolean) => void
 }
 
-export const MessageInfoModal = memo(({ messageId, open, onOpenChange }: MessageInfoModalProps) => {
-  const [info, setInfo] = useState<any>(null)
-  const [loading, setLoading] = useState(false)
+export const MessageInfoModal = memo(({ target, ownsOpening, onOpenChange }: MessageInfoModalProps) => {
+  const [result, setResult] = useState<MessageInfoResult>({ status: "loading" })
+  const info = result.status === "success" ? result.info : null
 
   useEffect(() => {
     const scope = captureSession();
-    if (open && messageId) {
-      setLoading(true)
-      messageService.getMessageInfo(messageId)
-        .then((res: any) => {
-          if (!isCurrentSession(scope)) return;
-          const data = res?.data || res
-          setInfo(data)
-        })
-        .catch((err) => {
-          if (isCurrentSession(scope)) console.error("Failed to fetch message info:", err)
-        })
-        .finally(() => { if (isCurrentSession(scope)) setLoading(false); })
-    } else {
-      setInfo(null)
-    }
-  }, [open, messageId])
+    const controller = new AbortController();
+    setResult({ status: "loading" });
+    if (scope) void loadMessageInfo(target, scope, controller.signal, () => ownsOpening(target), setResult);
+    return () => controller.abort();
+  }, [target, ownsOpening])
 
   const formatDateTime = (date: string | Date | undefined) => {
     if (!date) return "—"
@@ -61,7 +50,7 @@ export const MessageInfoModal = memo(({ messageId, open, onOpenChange }: Message
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md rounded-2xl border-border/50 bg-card/95 backdrop-blur-md shadow-2xl">
         <DialogHeader>
           <DialogTitle className="text-base font-semibold text-foreground">
@@ -69,7 +58,7 @@ export const MessageInfoModal = memo(({ messageId, open, onOpenChange }: Message
           </DialogTitle>
         </DialogHeader>
 
-        {loading ? (
+        {result.status === "loading" ? (
           <div className="flex items-center justify-center py-8">
             <div className="flex items-center gap-2 text-sm text-muted-foreground animate-pulse">
               <Clock className="h-4 w-4 animate-spin" />

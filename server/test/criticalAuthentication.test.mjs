@@ -197,6 +197,15 @@ test("account, public and participant DTOs explicitly filter nested and top-leve
     }
 });
 
+test("public presence only exposes timestamps and online state for opted-in profiles", () => {
+    const lastSeen = new Date();
+    for (const permission of [true, false, undefined]) {
+        const dto = toPublicProfile({ isOnline: true, lastSeen, privacySettings: permission === undefined ? undefined : { showOnlineStatus: permission } });
+        assert.equal(dto.lastSeen, permission === true ? lastSeen : undefined);
+        assert.equal(dto.isOnline, permission === true);
+    }
+});
+
 const tokenFor = id => jwt.sign({ id, jti: issuance, transitionId }, process.env.JWT_SECRET, { expiresIn: "7d" });
 
 test("REST verifies JWT claims before querying and distinguishes deleted users from database failure", async t => {
