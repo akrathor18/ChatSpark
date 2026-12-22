@@ -18,6 +18,7 @@ export default function ChatPage() {
     conversations,
     isLoading,
     error,
+    deleteIssues,
     fetchConversations,
     selectedConversationId,
     setSelectedConversationId,
@@ -173,7 +174,7 @@ export default function ChatPage() {
 
   // 🔹 Error state
   if (error) {
-    return <div>Error: {error}</div>;
+    return <div>Error: {error} <button type="button" className="underline" onClick={() => void fetchConversations().catch(() => {})}>Retry loading conversations</button></div>;
   }
 
   return (
@@ -181,25 +182,33 @@ export default function ChatPage() {
       {/* Sidebar */}
       <aside
         className={[
-          "h-full flex-shrink-0",
+          "h-full flex flex-col flex-shrink-0",
           "max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full transition-transform duration-300",
           selectedConversationId ? "max-md:-translate-x-full" : "max-md:translate-x-0",
           "md:relative md:w-80 lg:w-96",
         ].join(" ")}
       >
-        <ConversationList
-          conversations={conversationsWithStatus}
-          selectedId={selectedConversationId}
-          onSelect={handleSelectConversation}
-          onDelete={handleDeleteChat}
-          user={user}
-          newChatButton={
-            <NewChatModal
-              existingConversationMap={existingConversationMap}
-              onSelectUser={handleNewChat}
-            />
-          }
-        />
+        {Object.keys(deleteIssues).length > 0 && (
+          <div role="alert" className="max-h-40 overflow-y-auto border-b p-3 text-sm">
+            {Object.entries(deleteIssues).map(([id, issue]) => <p key={id}>{issue}</p>)}
+            <button type="button" className="underline" onClick={() => void fetchConversations().catch(() => {})}>Refresh conversations</button>
+          </div>
+        )}
+        <div className="min-h-0 flex-1">
+          <ConversationList
+            conversations={conversationsWithStatus}
+            selectedId={selectedConversationId}
+            onSelect={handleSelectConversation}
+            onDelete={handleDeleteChat}
+            user={user}
+            newChatButton={
+              <NewChatModal
+                existingConversationMap={existingConversationMap}
+                onSelectUser={handleNewChat}
+              />
+            }
+          />
+        </div>
       </aside>
 
       {/* Chat Window */}

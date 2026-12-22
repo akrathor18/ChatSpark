@@ -1,7 +1,7 @@
 import api from "@/api/axios";
 
-export const fetchConversations = async (userId: string) => {
-    return api.get(`/conversations/`);
+export const fetchConversations = async (userId: string, signal?: AbortSignal) => {
+    return api.get(`/conversations/`, { signal });
 }
 
 export const createConversation = async (userId: string) => {

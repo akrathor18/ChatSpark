@@ -1,5 +1,5 @@
 import { captureSession, isCurrentSession, registerPrivateReset, type SessionScope } from "@/lib/session";
-import { getApiErrorMessage } from "@/api/api-error";
+import { getApiErrorMessage, normalizeApiError } from "@/api/api-error";
 import { create } from "zustand";
 import * as conversationService from "@/features/chat/services/conversation.service";
 import * as profileService from "@/features/profile/services/profile.service";
@@ -12,6 +12,7 @@ interface ConversationState {
     selectedConversationUser: any | null;
     isLoading: boolean;
     error: string | null;
+    deleteIssues: Record<string, string>;
     userStatus: {
         [userId: string]: {
             online: boolean;
@@ -52,10 +53,50 @@ interface ConversationState {
 }
 
 let listRevision = 0;
+let listRead: number | undefined;
+let presenceRevision = 0;
 let pendingRefresh: { signal: AbortSignal; ids: Set<string> } | undefined;
+type DeleteOperation = { controller: AbortController; revision: number; reconciling: boolean };
+const deletions = new Map<string, DeleteOperation>();
+
+function invalidateListRead() {
+    listRevision++;
+    if (listRead !== undefined) {
+        listRead = undefined;
+        useConversationStore.setState({ isLoading: false });
+    }
+}
+
+// A list read overlapping deletion reconciliation must not erase a live update.
+// An invalidated explicit refresh leaves the deletion issue available to retry.
+function invalidateOverlappingList() {
+    if (listRead !== undefined && (deletions.size || Object.keys(useConversationStore.getState().deleteIssues).length)) {
+        invalidateListRead();
+    }
+}
+
+function conversationRows(response: any): any[] {
+    const rows = Array.isArray(response) ? response : response?.data;
+    if (!Array.isArray(rows)) throw new Error("Invalid conversation list response");
+    return rows;
+}
+
+// Reinsert only the affected row, using the authorized page order relative to
+// surviving neighbors. Unrelated rows may have received newer live updates.
+function reconcileDeletedRow(current: any[], rows: any[], id: string) {
+    const retained = current.filter(row => String(row.conversationId) !== id);
+    const index = rows.findIndex(row => String(row.conversationId) === id);
+    if (index < 0) return retained;
+    const positions = new Map(retained.map((row, position) => [String(row.conversationId), position]));
+    const next = rows.slice(index + 1).map(row => positions.get(String(row.conversationId))).find(position => position !== undefined) ?? -1;
+    const previous = rows.slice(0, index).reverse().map(row => positions.get(String(row.conversationId))).find(position => position !== undefined) ?? -1;
+    const position = Math.max(previous + 1, next < 0 ? (previous < 0 ? Math.min(index, retained.length) : previous + 1) : next);
+    return [...retained.slice(0, position), rows[index], ...retained.slice(position)];
+}
 
 // Every returned participant is authoritative for lastSeen, including omission.
 function reconcilePresence(state: ConversationState, rows: any[]) {
+    presenceRevision++;
     const userStatus = { ...state.userStatus };
     let selectedConversationUser = state.selectedConversationUser;
     const timestamps = new Map<string, string | undefined>();
@@ -93,6 +134,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     selectedConversationUser: null,
     isLoading: false,
     error: null,
+    deleteIssues: {},
     userStatus: {},
     typingUsers: {},
     blockedByMe: [],
@@ -115,6 +157,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         const scope = captureSession();
         if (!scope || !isCurrentSession(scope)) return;
         get().invalidateComposer(id, target, scope);
+        const deletion = deletions.get(id);
+        if (deletion) deletion.revision++;
         const state = get();
         const row = state.conversations.find(c => c.conversationId === id);
         if (!row && !state.isLoading) return;
@@ -159,7 +203,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     fetchConversations: async () => {
         const scope = captureSession();
         if (!isCurrentSession(scope)) return;
-        const revision = ++listRevision;
+        const revision = listRead = ++listRevision;
         try {
             set({ isLoading: true, error: null });
 
@@ -167,14 +211,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             if (!isCurrentSession(scope) || revision !== listRevision) return;
             
             // Handle both { data: [...] } and raw [...]
-            const conversationList = Array.isArray(res) 
-                ? res 
-                : (Array.isArray(res?.data) ? res.data : []);
+            const conversationList = conversationRows(res).filter(row => !deletions.has(String(row.conversationId)));
 
             set(state => ({
                 ...reconcilePresence(state, conversationList),
                 conversations: conversationList,
                 isLoading: false,
+                deleteIssues: Object.fromEntries(Object.entries(state.deleteIssues).filter(([id]) => deletions.has(id))),
             }));
 
         } catch (error) {
@@ -182,6 +225,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             console.error("ConversationStore: fetchConversations error", error);
             set({ isLoading: false, error: getApiErrorMessage(error) });
             throw error;
+        } finally {
+            if (listRead === revision) listRead = undefined;
         }
     },
 
@@ -208,6 +253,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
                 unreadCount: 0
             };
 
+            invalidateOverlappingList();
             set(state => {
                 const presence = reconcilePresence(state, [formattedConv]);
                 return { ...presence, conversations: [formattedConv, ...presence.conversations], isLoading: false };
@@ -263,6 +309,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         if (!isCurrentSession(scope)) return;
         try {
             // Optimistic update
+            invalidateOverlappingList();
             set((state) => ({
                 conversations: state.conversations.map((c) =>
                     c.conversationId?.toString() === id.toString()
@@ -281,14 +328,17 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
     deleteChatForUser: async (conversationId: string) => {
         const scope = captureSession();
-        if (!isCurrentSession(scope)) return;
-        const { conversations, selectedConversationId, fetchConversations } = get();
-
-        // Optimistic: remove from state immediately
-        const backup = [...conversations];
-        const revision = listRevision;
+        if (!scope || !isCurrentSession(scope)) return;
+        const previous = deletions.get(conversationId);
+        if (previous && !previous.reconciling) return;
+        previous?.controller.abort();
+        const operation: DeleteOperation = { controller: new AbortController(), revision: 0, reconciling: false };
+        deletions.set(conversationId, operation);
+        const owns = () => isCurrentSession(scope) && deletions.get(conversationId) === operation && !operation.controller.signal.aborted;
+        const { selectedConversationId } = get();
+        invalidateListRead();
         set({
-            conversations: conversations.filter(
+            conversations: get().conversations.filter(
                 (c) => c.conversationId?.toString() !== conversationId.toString()
             ),
             // Clear selection if the deleted chat was selected
@@ -299,17 +349,57 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
         try {
             await conversationService.deleteChatForUser(conversationId);
-            if (!isCurrentSession(scope)) return;
+            if (!owns()) return;
+            invalidateListRead();
+            set(state => {
+                const issues = { ...state.deleteIssues };
+                delete issues[conversationId];
+                return { deleteIssues: issues, conversations: state.conversations.filter(row => String(row.conversationId) !== conversationId) };
+            });
         } catch (error) {
-            if (!isCurrentSession(scope)) return;
-            console.error("Failed to delete chat:", error);
-            // Rollback on failure
-            if (revision === listRevision) set({ conversations: backup });
-            else void fetchConversations().catch(() => {});
+            if (!owns()) return;
+            const failure = normalizeApiError(error);
+            const rejected = failure.status !== undefined && [400, 401, 403, 404, 405, 409, 422, 429].includes(failure.status);
+            const notice = rejected ? "Chat deletion was rejected." : "Chat deletion outcome is unconfirmed.";
+            operation.reconciling = true;
+            try {
+                // One replacement read is allowed if an observation invalidates
+                // the first. Never retry the mutation or commit the historical row.
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const revision = operation.revision;
+                    const authority = listRevision;
+                    const presence = presenceRevision;
+                    const overlappingList = listRead;
+                    const rows = conversationRows(await conversationService.fetchConversations("", operation.controller.signal));
+                    if (!owns()) return;
+                    if (revision !== operation.revision || authority !== listRevision || presence !== presenceRevision ||
+                        overlappingList !== undefined || listRead !== undefined) continue;
+                    invalidateListRead();
+                    set(state => {
+                        const row = rows.find(item => String(item.conversationId) === conversationId);
+                        const presence = reconcilePresence(state, row ? [row] : []);
+                        return { ...presence, conversations: reconcileDeletedRow(presence.conversations, rows, conversationId),
+                            deleteIssues: { ...state.deleteIssues, [conversationId]: `${notice} Conversation list refreshed.` } };
+                    });
+                    return;
+                }
+                throw new Error("Conversation changed during reconciliation");
+            } catch {
+                if (!owns()) return;
+                invalidateListRead();
+                set(state => ({ deleteIssues: { ...state.deleteIssues, [conversationId]: `${notice} Unable to refresh conversations. Refresh to reconcile.` } }));
+            }
+        } finally {
+            if (owns()) deletions.delete(conversationId);
         }
     },
 
     updateConversationFromMessage: (message: any) => {
+        const deletion = deletions.get(String(message.conversationId));
+        if (deletion) {
+            deletion.revision++;
+            return;
+        }
         const { conversations, selectedConversationId, fetchConversations, markAsRead } = get();
 
         const convIndex = conversations.findIndex(
@@ -319,6 +409,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         const isCurrentChat = selectedConversationId?.toString() === message.conversationId?.toString();
 
         if (convIndex !== -1) {
+            invalidateOverlappingList();
             const updatedConversations = [...conversations];
             const conversation = updatedConversations[convIndex];
 
@@ -494,4 +585,12 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         set({ editingMessage: target });
     },
 }));
-registerPrivateReset(() => useConversationStore.setState(useConversationStore.getInitialState(), true));
+registerPrivateReset(() => {
+    for (const operation of deletions.values()) operation.controller.abort();
+    deletions.clear();
+    listRead = undefined;
+    pendingRefresh = undefined;
+    listRevision++;
+    presenceRevision++;
+    useConversationStore.setState(useConversationStore.getInitialState(), true);
+});

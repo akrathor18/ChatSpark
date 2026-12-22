@@ -33,6 +33,12 @@ These instructions apply to work in this repository. Treat the checked-in source
 - Do not assume the current encryption implementation is end-to-end encryption. The backend decrypts message content before returning/emitting it.
 - Avoid caching private messages, user data, or authentication material in new storage layers without an explicit security design and approval.
 
+### Private-data authorization, ownership and freshness
+
+- Authorize every private-data response for the current authenticated viewer and applicable privacy settings. Apply equivalent policies across REST, Socket.IO, nested DTOs, conversation summaries and future persistent caches. Frontend filtering cannot enforce server-side privacy.
+- Verify asynchronous operation ownership at the appropriate scope: session generation, account issuance, socket identity, connection epoch, conversation ID, message ID, selection revision and request identity. Guard success, failure and finally callbacks. Cancellation alone is insufficient.
+- Preserve newer authoritative observations against stale responses and delayed events, including confirmed deletion, withdrawal, privacy restrictions and authorization changes. Use bounded observations and authoritative refreshes when ordering is ambiguous. REST responses and socket events do not share a total order.
+
 ## Database and API changes
 
 - Inspect Mongoose schemas and all relevant service/controller call sites before changing a model.

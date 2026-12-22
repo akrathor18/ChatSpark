@@ -20,6 +20,7 @@ in this file.
 - Debounce username availability checks and cancel superseded requests in profile and onboarding.
 
 ### Security
+- Reconcile failed Delete Chat operations through an authorized list read, preserving withdrawal observations and concurrent conversation updates instead of restoring captured sidebar plaintext.
 - Enforce presence privacy in conversation and public-profile responses, and clear retained timestamps when authoritative participant data omits them.
 - Bind Message Info requests and their rendered results to the current conversation, message, opening and session.
 - Scope reply and inline edit selections to canonical conversation and message IDs, and invalidate affected composer state on confirmed withdrawal or private deletion.

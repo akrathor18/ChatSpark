@@ -85,18 +85,44 @@ async function browser(profile) {
             evaluate.viewport = (width, height) => call("Emulation.setDeviceMetricsOverride", {
                 width, height, deviceScaleFactor: 1, mobile: false,
             }, sessionId);
-            evaluate.mouse = async (expression, click = false) => {
+            evaluate.wheelTail = async () => {
                 const point = await evaluate(`(() => {
-                    const el = ${expression};
-                    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-                    const rect = el.getBoundingClientRect();
+                    const rect = document.querySelector('[data-virtuoso-scroller]').getBoundingClientRect();
                     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
                 })()`);
-                await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, sessionId);
-                if (click) {
+                await call("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: 10000 }, sessionId);
+            };
+            evaluate.mouse = async (expression, click = false) => {
+                // Virtualized rows and animated menus can move between being
+                // mounted and receiving input. Wait for a stable hit-tested
+                // target, then dispatch real mouse events to that target.
+                if (!click) await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }, sessionId);
+                for (let attempt = 0; attempt < 4; attempt++) {
+                    await evaluate(`(() => { (${expression})?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return true; })()`);
+                    let previous = "", stable = 0, point;
+                    await until(async () => {
+                        const candidate = await evaluate(`(() => {
+                            const el = ${expression};
+                            if (!el) return null;
+                            const rect = el.getBoundingClientRect();
+                            const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+                            return el.contains(document.elementFromPoint(x, y)) ? { x, y, width: rect.width, height: rect.height } : null;
+                        })()`);
+                        const geometry = JSON.stringify(candidate);
+                        stable = candidate && geometry === previous ? stable + 1 : 0;
+                        previous = geometry;
+                        if (stable < 3) return false;
+                        point = { x: candidate.x, y: candidate.y };
+                        return true;
+                    }, 100, "Mouse target geometry");
+                    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, sessionId);
+                    if (!click) return;
+                    if (!await evaluate(`Boolean((${expression})?.contains(document.elementFromPoint(${point.x}, ${point.y})))`)) continue;
                     await call("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 }, sessionId);
                     await call("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 }, sessionId);
+                    return;
                 }
+                throw Error("Mouse target moved before click");
             };
             return evaluate;
         },
@@ -235,6 +261,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
             content: "history message 99", isUnsent: false } : null, status: "sent", content: "history message " + n });
     const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i));
     let releaseOlder;
+    let holdOlder;
+    let newestReads;
     let socket;
     let sent;
     const pendingInfo = new Map();
@@ -261,9 +289,12 @@ test("Chromium keeps a visible message anchored while older history and a live m
             if (url.searchParams.has("beforeId")) {
                 assert.equal(url.searchParams.get("beforeId"), row(51)._id);
                 assert.equal(url.searchParams.get("beforeCreatedAt"), createdAt);
-                releaseOlder = () => send({ messages: rows(1, 50), hasMore: false, nextCursor: null });
+                const respond = () => send({ messages: rows(1, 50), hasMore: false, nextCursor: null });
+                if (!holdOlder) return respond();
+                releaseOlder = () => { holdOlder = false; respond(); };
                 return;
             }
+            newestReads++;
             return send({ messages: rows(51, 100), hasMore: true, nextCursor: { createdAt, id: row(51)._id } });
         }
         if (url.pathname.startsWith("/api/gateway/")) return send({ data: [], success: true });
@@ -309,6 +340,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
     for (let run = 1; run <= 5; run++) await t.test(`history prepend ${run}/5`, async subtest => {
         socket = undefined;
         releaseOlder = undefined;
+        holdOlder = true;
+        newestReads = 0;
         sent = undefined;
         const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {
             init, ready: 'document.body?.innerText.includes("@peer")',
@@ -394,8 +427,12 @@ test("Chromium keeps a visible message anchored while older history and a live m
             const trigger = `document.querySelector('[data-message-id="${id}"] [data-slot="dropdown-menu-trigger"]')`;
             const item = `[...document.querySelectorAll('[role="menuitem"]')].find(el => el.innerText.trim() === ${JSON.stringify(action)})`;
             await until(() => page(`Boolean(${trigger})`), 150, "Message action trigger");
-            await page.mouse(`${trigger}.closest('.group.relative')`);
-            await until(() => page(`getComputedStyle(${trigger}).pointerEvents === 'auto'`), 150, "Message action trigger revealed");
+            await until(async () => {
+                if (!await page(`Boolean(${trigger})`)) return false;
+                if (await page(`getComputedStyle(${trigger}).pointerEvents === 'auto'`)) return true;
+                await page.mouse(`${trigger}?.closest('.group.relative')`);
+                return page(`Boolean(${trigger} && getComputedStyle(${trigger}).pointerEvents === 'auto')`);
+            }, 4, "Message action trigger revealed");
             await page.mouse(trigger, true);
             await until(() => page(`Boolean(${item})`), 150, `Message action menu (${action})`);
             await page.mouse(item, true);
@@ -430,9 +467,19 @@ test("Chromium keeps a visible message anchored while older history and a live m
         assert.equal(await page(`document.querySelector(${JSON.stringify(draft)}).value`), "ordinary text draft");
         socket.emit("message_unsent", { conversationId, messageId: replyTarget._id });
         await until(() => page('!document.querySelector("aside").innerText.includes("retained composer fixture")'), 150, "Nonselected withdrawal invalidates preview");
+        const previousReads = newestReads;
         await select("@peer");
         try {
-            await until(() => page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("history message 100")'), 150, "Return to original conversation");
+            // The conversation may reopen at a retained reading position. Verify
+            // the selected header and rendered history, then navigate to the tail
+            // before checking message 100 and the retained composer assertions.
+            await until(() => page('document.querySelector("main header")?.innerText.includes("History peer") && /history message \\d+/.test(document.querySelector("[data-virtuoso-scroller]")?.innerText ?? "")'), 150, "Original conversation history");
+            await until(() => newestReads > previousReads, 150, "Returned conversation history request");
+            await until(async () => {
+                if (await page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("history message 100")')) return true;
+                await page.wheelTail();
+                return false;
+            }, 150, "Return to original conversation");
         } catch (error) {
             console.log("Return diagnostic", await page(`(() => { const scroller = document.querySelector('[data-virtuoso-scroller]');
                 return { header: document.querySelector('main header')?.innerText, sidebar: document.querySelector('aside')?.innerText,

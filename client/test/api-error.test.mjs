@@ -225,18 +225,21 @@ test("stores retain display strings and reset loading while preserving structure
     assert.equal(useProfileStore.getState().error, "Failed to update profile");
 });
 
-test("failed optimistic chat deletion restores the conversation", async t => {
+test("failed optimistic chat deletion reconciles the authorized conversation", async t => {
     t.mock.method(console, "error", () => {});
     const previous = { conversationId: "fixture" };
     useConversationStore.setState({ conversations: [previous] });
     let optimisticConversations;
-    api.defaults.adapter = async () => {
+    const refreshed = { ...previous, unreadCount: 4, lastMessage: "authorized replacement" };
+    api.defaults.adapter = async config => {
+        if (config.method === "get") return historyResponse({ data: [refreshed] }, config);
         optimisticConversations = useConversationStore.getState().conversations;
-        throw httpFailure(503, { message: "Service unavailable" });
+        throw httpFailure(403, { message: "Rejected" });
     };
     await useConversationStore.getState().deleteChatForUser("fixture");
     assert.deepEqual(optimisticConversations, []);
-    assert.deepEqual(useConversationStore.getState().conversations, [previous]);
+    assert.deepEqual(useConversationStore.getState().conversations, [refreshed]);
+    assert.match(useConversationStore.getState().deleteIssues.fixture, /rejected/);
 });
 
 test("an aborted username check cannot overwrite a newer result", async () => {
@@ -904,4 +907,242 @@ test("background preview verification changes only the requested summary", async
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(viewer().conversations, [{ ...one, lastMessage: "current" }, two]);
     assert.equal(viewer().selectedConversationId, "B");
+});
+
+test("failed Delete Chat cannot restore a sidebar preview after confirmed withdrawal", async () => {
+    const conversationId = "123456789012345678901236";
+    const messageId = historyId(10);
+    const chat = useConversationStore.getState;
+    useConversationStore.setState({ conversations: [{ conversationId, lastMessageId: messageId, lastMessage: "withdrawn fixture text" }] });
+    let failDelete;
+    api.defaults.adapter = config => config.method === "get"
+        ? Promise.resolve(historyResponse({ data: [{ conversationId, lastMessageId: messageId, lastMessage: null }] }, config))
+        : new Promise((_, reject) => {
+            failDelete = () => {
+                const error = httpFailure(503, { message: "Fixture" });
+                error.config = config;
+                reject(error);
+            };
+        });
+    const deleting = chat().deleteChatForUser(conversationId);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof failDelete, "function");
+    assert.equal(chat().conversations.length, 0);
+    getHistory().markAsUnsent(conversationId, messageId);
+    failDelete();
+    await deleting;
+    assert.notEqual(chat().conversations.find(row => row.conversationId === conversationId)?.lastMessage, "withdrawn fixture text");
+});
+
+function controlledConversationRequests(t) {
+    const requests = [];
+    mockHistoryAdapter(t, config => new Promise((resolve, reject) => {
+        requests.push({ method: config.method, url: config.url,
+            respond: data => resolve(historyResponse(data, config)),
+            fail: (status = 503) => {
+                const error = httpFailure(status, { message: "Fixture" });
+                error.config = config;
+                reject(error);
+            },
+            disconnect: () => reject(new AxiosError("Network Error", AxiosError.ERR_NETWORK, config)),
+        });
+    }));
+    return requests;
+}
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+
+for (const removal of ["withdrawal", "private deletion"]) {
+    test(`Delete Chat reconciliation discards a read crossing confirmed ${removal}`, async t => {
+        const chat = useConversationStore.getState;
+        const target = { conversationId: "A", lastMessageId: historyId(10), lastMessage: "hidden text", unreadCount: 2 };
+        const other = { conversationId: "B", lastMessage: "unrelated", unreadCount: 3 };
+        useConversationStore.setState({ conversations: [target, other] });
+        const requests = controlledConversationRequests(t);
+        const deleting = chat().deleteChatForUser("A");
+        await nextTurn();
+        requests[0].fail();
+        await nextTurn();
+        assert.equal(requests[1].method, "get");
+        if (removal === "withdrawal") getHistory().markAsUnsent("A", target.lastMessageId);
+        else {
+            getHistory().removeMessage("A", target.lastMessageId);
+            chat().invalidatePreview("A", target.lastMessageId);
+        }
+        requests[1].respond({ data: [target, other] });
+        await nextTurn();
+        assert.deepEqual(chat().conversations, [other]);
+        assert.equal(requests[2].method, "get");
+        requests[2].respond({ data: [{ ...target, lastMessage: null }, other] });
+        await deleting;
+        assert.deepEqual(chat().conversations, [{ ...target, lastMessage: null }, other]);
+        assert.equal(requests.filter(request => request.method === "delete").length, 1);
+    });
+}
+
+test("Delete Chat reconciliation preserves unrelated live ordering and unread changes", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "old", unreadCount: 2 };
+    const b = { conversationId: "B", lastMessage: "old B", unreadCount: 4 };
+    const c = { conversationId: "C", lastMessage: "old C", unreadCount: 5 };
+    useConversationStore.setState({ conversations: [a, b, c] });
+    const requests = controlledConversationRequests(t);
+    const deleting = chat().deleteChatForUser("A");
+    await nextTurn();
+    requests[0].fail(403);
+    await nextTurn();
+    chat().updateConversationFromMessage({ conversationId: "C", _id: historyId(11), content: "live C", createdAt: "2026-12-15T00:00:00.000Z" });
+    const live = chat().conversations[0];
+    const recovered = { ...a, lastMessage: "fresh A", unreadCount: 1 };
+    requests[1].respond({ data: [recovered, b, c] });
+    await deleting;
+    assert.deepEqual(chat().conversations, [live, recovered, b]);
+    assert.equal(live.lastMessage, "live C");
+    assert.equal(live.unreadCount, 6);
+});
+
+test("overlapping Delete Chat operations cannot restore another successfully deleted row", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "A" };
+    const b = { conversationId: "B", lastMessage: "B" };
+    useConversationStore.setState({ conversations: [a, b] });
+    const requests = controlledConversationRequests(t);
+    const deletingA = chat().deleteChatForUser("A");
+    const deletingB = chat().deleteChatForUser("B");
+    await nextTurn();
+    requests[0].fail();
+    await nextTurn();
+    requests[1].respond({ success: true });
+    await deletingB;
+    requests[2].respond({ data: [a, b] });
+    await nextTurn();
+    assert.deepEqual(chat().conversations, []);
+    requests[3].respond({ data: [a] });
+    await deletingA;
+    assert.deepEqual(chat().conversations, [a]);
+});
+
+test("a newer successful Delete Chat fences the previous reconciliation of the same row", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "A" };
+    useConversationStore.setState({ conversations: [a] });
+    const requests = controlledConversationRequests(t);
+    const first = chat().deleteChatForUser("A");
+    await nextTurn();
+    requests[0].fail();
+    await nextTurn();
+    const second = chat().deleteChatForUser("A");
+    await nextTurn();
+    requests[2].respond({ success: true });
+    await second;
+    requests[1].respond({ data: [a] });
+    await first;
+    assert.deepEqual(chat().conversations, []);
+    assert.deepEqual(chat().deleteIssues, {});
+});
+
+test("an in-flight conversation list cannot reopen a successful Delete Chat", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "A" };
+    useConversationStore.setState({ conversations: [a] });
+    const requests = controlledConversationRequests(t);
+    const deleting = chat().deleteChatForUser("A");
+    const reading = chat().fetchConversations();
+    await nextTurn();
+    requests[0].respond({ success: true });
+    await deleting;
+    requests[1].respond({ data: [a] });
+    await reading;
+    assert.deepEqual(chat().conversations, []);
+    assert.equal(chat().isLoading, false);
+});
+
+test("normal list reads suppress pending Delete Chat rows and preserve overlapping live updates", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "A" };
+    const b = { conversationId: "B", lastMessage: "B", unreadCount: 1 };
+    useConversationStore.setState({ conversations: [a, b] });
+    const requests = controlledConversationRequests(t);
+    const deleting = chat().deleteChatForUser("A");
+    const duplicate = chat().deleteChatForUser("A");
+    const firstRead = chat().fetchConversations();
+    await nextTurn();
+    assert.equal(requests.length, 2);
+    requests[1].respond({ data: [a, b] });
+    await firstRead;
+    assert.deepEqual(chat().conversations, [b]);
+    const secondRead = chat().fetchConversations();
+    await nextTurn();
+    chat().updateConversationFromMessage({ conversationId: "B", _id: historyId(12), content: "live B" });
+    const current = chat().conversations[0];
+    requests[2].respond({ data: [a, b] });
+    await secondRead;
+    requests[0].respond({ success: true });
+    await Promise.all([duplicate, deleting]);
+    assert.deepEqual(chat().conversations, [current]);
+    assert.equal(current.lastMessage, "live B");
+    assert.equal(current.unreadCount, 2);
+    assert.equal(requests.filter(request => request.method === "delete").length, 1);
+});
+
+test("two invalidated Delete Chat reads leave the result unresolved without mutation replay", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "A" };
+    useConversationStore.setState({ conversations: [a] });
+    const requests = controlledConversationRequests(t);
+    const deleting = chat().deleteChatForUser("A");
+    await nextTurn();
+    requests[0].fail();
+    await nextTurn();
+    for (const index of [1, 2]) {
+        getHistory().markAsUnsent("A", historyId(index));
+        requests[index].respond({ data: [a] });
+        await nextTurn();
+    }
+    await deleting;
+    assert.deepEqual(chat().conversations, []);
+    assert.match(chat().deleteIssues.A, /Unable to refresh/);
+    assert.equal(requests.length, 3);
+});
+
+test("ambiguous Delete Chat and failed refresh retain unresolved state until an explicit read", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "old" };
+    const b = { conversationId: "B", lastMessage: "untouched" };
+    useConversationStore.setState({ conversations: [a, b] });
+    const requests = controlledConversationRequests(t);
+    const deleting = chat().deleteChatForUser("A");
+    await nextTurn();
+    requests[0].disconnect();
+    await nextTurn();
+    requests[1].fail();
+    await deleting;
+    assert.deepEqual(chat().conversations, [b]);
+    assert.match(chat().deleteIssues.A, /outcome is unconfirmed.*Unable to refresh/);
+    assert.equal(requests.length, 2);
+    const read = chat().fetchConversations();
+    await nextTurn();
+    requests[2].respond({ data: [b] }); // server may have committed the deletion
+    await read;
+    assert.deepEqual(chat().conversations, [b]);
+    assert.deepEqual(chat().deleteIssues, {});
+    assert.equal(requests.filter(request => request.method === "delete").length, 1);
+});
+
+test("session replacement during Delete Chat reconciliation rejects obsolete content and errors", async t => {
+    const chat = useConversationStore.getState;
+    const a = { conversationId: "A", lastMessage: "old account" };
+    useConversationStore.setState({ conversations: [a] });
+    const requests = controlledConversationRequests(t);
+    const deleting = chat().deleteChatForUser("A");
+    await nextTurn();
+    requests[0].fail();
+    await nextTurn();
+    terminateSession();
+    activateFixture();
+    const replacement = { conversationId: "B", lastMessage: "replacement" };
+    useConversationStore.setState({ conversations: [replacement] });
+    requests[1].respond({ data: [a] });
+    await deleting;
+    assert.deepEqual(chat().conversations, [replacement]);
+    assert.deepEqual(chat().deleteIssues, {});
 });
