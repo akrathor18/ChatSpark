@@ -8,6 +8,7 @@ type State = {
     generation: number;
     controller: AbortController | null;
     issuance: string | null;
+    expiresAt: number | null;
     verifiedTransition: string | null;
     onboarded: boolean;
     transition: boolean;
@@ -16,7 +17,7 @@ type State = {
 };
 
 export const sessionStore = createStore<State>(() => ({
-    status: "locked", issuance: null, verifiedTransition: null, onboarded: false, accountId: null, generation: 0, controller: null, transition: false, notice: null, ambiguous: false,
+    status: "locked", issuance: null, expiresAt: null, verifiedTransition: null, onboarded: false, accountId: null, generation: 0, controller: null, transition: false, notice: null, ambiguous: false,
 }));
 
 const resets = new Set<() => void>();
@@ -47,7 +48,7 @@ export function terminateSession(notice: string | null = null) {
     const current = sessionStore.getState();
     if (current.status !== "locked" || current.generation === 0) {
         sessionStore.setState({
-            status: "locked", accountId: null, issuance: null, verifiedTransition: null, onboarded: false, controller: null,
+            status: "locked", accountId: null, issuance: null, expiresAt: null, verifiedTransition: null, onboarded: false, controller: null,
             generation: current.generation + 1, notice,
         });
         current.controller?.abort();

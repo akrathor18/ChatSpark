@@ -3,6 +3,7 @@ import { getApiErrorMessage, normalizeApiError } from "@/api/api-error";
 import { create } from "zustand";
 import * as conversationService from "@/features/chat/services/conversation.service";
 import * as profileService from "@/features/profile/services/profile.service";
+import { invalidateOfflineSnapshot } from "../services/offlineSnapshot";
 
 export type ComposerTarget = { conversationId: string; messageId: string };
 
@@ -387,6 +388,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         if (!scope || !isCurrentSession(scope)) return;
         const previous = deletions.get(conversationId);
         if (previous && !previous.reconciling) return;
+        invalidateOfflineSnapshot();
         previous?.controller.abort();
         const operation: DeleteOperation = { controller: new AbortController(), revision: 0, reconciling: false };
         deletions.set(conversationId, operation);
@@ -446,7 +448,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
                 set(state => ({ deleteIssues: { ...state.deleteIssues, [conversationId]: `${notice} Unable to refresh conversations. Refresh to reconcile.` } }));
             }
         } finally {
-            if (owns()) deletions.delete(conversationId);
+            if (owns()) {
+                invalidateOfflineSnapshot();
+                deletions.delete(conversationId);
+            }
         }
     },
 
@@ -553,6 +558,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         const scope = captureSession();
         if (!isCurrentSession(scope)) return;
         // Optimistic update
+        invalidateOfflineSnapshot();
         const backup = [...get().blockedByMe];
         set((state) => ({
             blockedByMe: [...state.blockedByMe, targetId],

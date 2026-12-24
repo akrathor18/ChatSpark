@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { useConversationStore } from "./useConversationStore";
 import * as messageService from "@/features/chat/services/message.service";
 import { matchesPendingSubmission } from "../utils/messageSubmission";
+import { invalidateOfflineSnapshot } from "../services/offlineSnapshot";
 
 interface MessageState {
     messages: Record<string, any[]>;
@@ -55,6 +56,10 @@ const removals = new Map<string, string>();
 // prevents a read crossing another eviction from repopulating the older state.
 let evictionRevision = 0;
 export function withdrawalEvictionRevision() { return evictionRevision; }
+
+export function isObservedHidden(conversationId: string, id: string) {
+    return withdrawals.get(id) === conversationId || removals.get(id) === conversationId;
+}
 
 function wasWithdrawn(conversationId: string, id: unknown) {
     return typeof id === "string" && withdrawals.get(id) === conversationId;
@@ -202,6 +207,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
             if (!ownsRequest()) return;
             const failure = normalizeApiError(error);
             if (failure.kind === "cancelled") return;
+            if (failure.status === 403 || failure.status === 404) invalidateOfflineSnapshot();
             if (failure.status === 404) {
                 set(state => {
                     const messages = { ...state.messages };
@@ -238,6 +244,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 [id, { ...history, stale: true }])) }));
         },
         forgetHistory: id => {
+            invalidateOfflineSnapshot();
             get().cancelHistory(id);
             set(state => {
                 const messages = { ...state.messages }, history = { ...state.history };
@@ -319,6 +326,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 const conversationId = conversationIdInput?.toString();
                 if (!conversationId) return state;
 
+                if (updates.content !== undefined) invalidateOfflineSnapshot();
                 observe(conversationId, String(messageId), { patch: updates });
                 const conversationMessages = state.messages[conversationId] || [];
                 const updatedMessages = conversationMessages.map((m) => {
@@ -363,6 +371,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
             }),
 
         confirmRemoval: (id, messageId) => {
+            invalidateOfflineSnapshot();
             removals.set(messageId, id);
             if (removals.size > MAX_OBSERVATIONS) {
                 removals.delete(removals.keys().next().value!);
@@ -377,6 +386,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 const conversationId = conversationIdInput?.toString();
                 if (!conversationId || !isCurrentSession(scope)) return state;
 
+                invalidateOfflineSnapshot();
                 withdrawals.set(messageId, conversationId);
                 if (withdrawals.size > MAX_OBSERVATIONS) {
                     withdrawals.delete(withdrawals.keys().next().value!);

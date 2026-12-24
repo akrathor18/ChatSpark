@@ -1,7 +1,8 @@
 import api from "@/api/axios";
+import type { SessionScope } from "@/lib/session";
 
-export const fetchConversations = async (userId: string, signal?: AbortSignal) => {
-    return api.get(`/conversations/`, { signal, params: { page: 1, limit: 20 } });
+export const fetchConversations = async (userId: string, signal?: AbortSignal, scope?: SessionScope) => {
+    return api.get(`/conversations/`, { signal, sessionScope: scope, params: { page: 1, limit: 20 } });
 }
 
 export const fetchConversationDescriptor = async (conversationId: string, signal: AbortSignal) => {

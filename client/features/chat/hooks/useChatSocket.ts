@@ -7,6 +7,7 @@ import { useConversationStore } from "@/features/chat/store/useConversationStore
 import { useProfileStore } from "@/features/profile/store/useProfileStore";
 import { showNotification } from "@/lib/notification";
 import { createMessageSubmission, type MessageSubmission } from "@/features/chat/utils/messageSubmission";
+import { invalidateOfflineSnapshot } from "../services/offlineSnapshot";
 
 export const useChatSocket = (
   conversationId: string | null,
@@ -168,9 +169,11 @@ export const useChatSocket = (
       if (!isCurrentSession(scope)) return;
       const currentUserId = scope?.accountId;
       if (blockerId === currentUserId) {
+        invalidateOfflineSnapshot();
         // I blocked someone
         useConversationStore.getState().addBlockedByMe(targetId);
       } else if (targetId === currentUserId) {
+        invalidateOfflineSnapshot();
         // Someone blocked me
         useConversationStore.getState().addBlockedMe(blockerId);
       }

@@ -9,6 +9,7 @@ import { useConversationStore } from "../store/useConversationStore"
 import { INITIAL_HISTORY_INDEX, useMessageStore } from "../store/useMessageStore"
 import { useChatSocket } from "../hooks/useChatSocket"
 import * as messageService from "../services/message.service"
+import { invalidateOfflineSnapshot } from "../services/offlineSnapshot"
 import { emitSocket, getSocket, retryChatRecovery } from "@/lib/socket"
 import { VirtuosoHandle } from "react-virtuoso"
 import { requestNotificationPermission } from "@/lib/notification"
@@ -239,6 +240,7 @@ export function ChatContainer({
     const handleUnsendMessage = useCallback((messageId: string) => {
         if (!selectedConversationId) return
         const scope = captureSession()
+        if (isCurrentSession(scope)) invalidateOfflineSnapshot()
         emitSocket(getSocket(scope), scope, "unsend_message", {
             conversationId: selectedConversationId,
             messageId,
@@ -249,6 +251,7 @@ export function ChatContainer({
         const scope = captureSession()
         if (!isCurrentSession(scope)) return
         if (!selectedConversationId) return
+        invalidateOfflineSnapshot()
 
         try {
             // Optimistic update — remove from local state immediately
@@ -261,6 +264,8 @@ export function ChatContainer({
             }
         } catch (err) {
             if (isCurrentSession(scope)) console.error("Failed to delete message:", err)
+        } finally {
+            if (isCurrentSession(scope)) invalidateOfflineSnapshot()
         }
     }, [selectedConversationId, removeMessage])
 
@@ -275,6 +280,7 @@ export function ChatContainer({
 
         const scope = captureSession()
         if (!isCurrentSession(scope)) return
+        invalidateOfflineSnapshot()
         const res: any = await messageService.editMessage(messageId, newContent)
         if (!isCurrentSession(scope)) return
         const updated = res?.data?.message ?? res?.message

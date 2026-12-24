@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useCallback, useState } from "react";
+import { useMemo, useCallback, useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { connectivityStore } from "@/lib/connectivity";
 import { retryChatRecovery } from "@/lib/socket";
@@ -8,16 +8,24 @@ import { ConversationList } from "@/features/chat/components/conversation-list";
 import { ChatContainer } from "@/features/chat/containers/ChatContainer";
 import { NewChatModal } from "@/features/chat/components/new-chat-modal";
 import { useConversationStore } from "@/features/chat/store/useConversationStore";
-import { useMessageStore } from "@/features/chat/store/useMessageStore";
+import { isObservedHidden, useMessageStore } from "@/features/chat/store/useMessageStore";
 import { useProfile } from "@/features/profile/hooks/useProfile";
 import ChatSkeleton from "@/features/chat/components/chat-skeleton";
 
 import { useChatSocket } from "@/features/chat/hooks/useChatSocket";
 import { mapMessages } from "@/features/chat/utils/messageMapper";
+import { canDisplaySnapshot, discardOfflineSnapshot, offlineSnapshotStore, openOfflineSnapshot,
+  saveOfflineSnapshot, snapshotOffline } from "@/features/chat/services/offlineSnapshot";
+import { useAuthStore } from "@/store/useAuthStore";
 
 export default function ChatPage() {
   const { user } = useProfile();
   const connectivity = useStore(connectivityStore);
+  const snapshot = useStore(offlineSnapshotStore);
+  const offline = snapshotOffline();
+  useEffect(() => {
+    if (offline && snapshot.status === "saved") void openOfflineSnapshot();
+  }, [offline, snapshot.status]);
   const {
     conversations,
     isLoading,
@@ -155,6 +163,33 @@ export default function ChatPage() {
     {(connectivity.recovery === "incomplete" || connectivity.socket !== "connected") && <button type="button" className="underline shrink-0" onClick={retryChatRecovery}>Retry</button>}
   </div>;
 
+  if (offline || snapshot.awaitingRecovery) {
+    const rows = offline && canDisplaySnapshot() ? snapshot.messages : null;
+    return (
+      <main className="mx-auto flex h-[100dvh] max-w-2xl flex-col gap-4 overflow-y-auto p-6">
+        <h1 className="text-lg font-semibold">{offline ? "Offline snapshot" : "Revalidating chat"}</h1>
+        <p role="status" className="text-sm text-muted-foreground">
+          {offline
+            ? "Offline snapshots may not reflect remote changes. Sending is paused."
+            : "Checking conversation access and refreshing messages before showing chat."}
+        </p>
+        <div className="flex gap-4 text-sm">
+          {snapshot.status === "saved" && <button type="button" className="underline" onClick={discardOfflineSnapshot}>Remove snapshot</button>}
+          {!offline && <button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button>}
+          <button type="button" className="underline" onClick={() => void useAuthStore.getState().logout()}>Sign out</button>
+        </div>
+        {offline && (rows?.length ? (
+          <ul className="grid gap-3">
+            {rows.map(row => <li key={row.id} className="rounded-md bg-muted p-3">
+              <p className="text-xs text-muted-foreground">{row.own ? "You" : "Received"}</p>
+              <p className="whitespace-pre-wrap break-words">{row.text}</p>
+            </li>)}
+          </ul>
+        ) : <p>{rows ? "This snapshot has no messages." : "No authorized snapshot is available."}</p>)}
+      </main>
+    );
+  }
+
   if (!user && (connectivity.recovery === "incomplete" || connectivity.recovery === "synchronized")) {
     return <div className="grid h-[100dvh] place-content-center gap-3 text-center"><p>Unable to load chat.</p><button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button></div>;
   }
@@ -211,6 +246,22 @@ export default function ChatPage() {
         ].join(" ")}
       >
         {selectedConversationId && statusBanner}
+        {selectedConversationId && connectivity.recovery === "synchronized" &&
+          connectivity.readyConversation === selectedConversationId && (
+          <div className="flex items-center gap-3 border-b px-3 py-2 text-sm">
+            <button type="button" className="underline" disabled={snapshot.status === "saving"} onClick={() => {
+              if (snapshot.status === "saved") { discardOfflineSnapshot(); return; }
+              let stillSelected = true;
+              const unsubscribe = useConversationStore.subscribe(state => {
+                if (state.selectedConversationId !== selectedConversationId) stillSelected = false;
+              });
+              void saveOfflineSnapshot(selectedConversationId, () => stillSelected,
+                id => isObservedHidden(selectedConversationId, id)).finally(unsubscribe);
+            }}>{snapshot.status === "saved" ? "Remove offline snapshot" : "Save this chat for offline viewing"}</button>
+            {snapshot.status === "saving" && <span role="status">Saving snapshot…</span>}
+            {snapshot.status === "failed" && <span role="status">Unable to save an authorized snapshot.</span>}
+          </div>
+        )}
         <ChatContainer
           user={selectedUserWithStatus}
           messages={currentMessages}

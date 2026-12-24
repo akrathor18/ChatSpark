@@ -99,7 +99,7 @@ async function identity(signal?: AbortSignal) {
     const value = await response.json();
     if (!uuid(value.issuance) || !uuid(value.transitionId) || typeof value.accountId !== "string" ||
         !/^[a-f0-9]{24}$/.test(value.accountId) || typeof value.isOnboarded !== "boolean") throw Error("Invalid identity response");
-    return value as { issuance: string; transitionId: string; accountId: string; isOnboarded: boolean };
+    return value as { issuance: string; transitionId: string; accountId: string; isOnboarded: boolean; expiresAt?: number };
 }
 
 export function endCurrentSession(notice: string) {
@@ -171,7 +171,9 @@ export async function reconcile(force = false) {
         retireOfflineStorage(nextOwner);
         offlineOwner = nextOwner;
         sessionStore.setState({ status: "active", verifiedTransition: record.id, accountId: result.accountId,
-            issuance: result.issuance, onboarded: result.isOnboarded, generation: sessionStore.getState().generation + 1,
+            issuance: result.issuance, expiresAt: typeof result.expiresAt === "number" && Number.isSafeInteger(result.expiresAt)
+                ? result.expiresAt : null,
+            onboarded: result.isOnboarded, generation: sessionStore.getState().generation + 1,
             controller: new AbortController(), notice: null, ambiguous: false });
         document.documentElement.setAttribute("data-private-visible", "");
     } catch {
@@ -203,7 +205,7 @@ export function mountCoordination() {
     const storage = (event: StorageEvent) => {
         if (event.key === null || event.key.startsWith(namespace)) void reconcile();
     };
-    const resume = () => { void reconcile(Date.now() - lastVerified >= 60000); };
+    const resume = () => { void reconcile(navigator.onLine !== false && Date.now() - lastVerified >= 60000); };
     const online = () => {
         if (sessionStore.getState().status === "unavailable") void reconcile();
     };

@@ -164,6 +164,7 @@ export function getSocket(scope = captureSession()) {
     });
     const wake = () => {
         if (!isCurrentSession(scope)) return;
+        const returningOnline = connectivityStore.getState().browser === "offline" && navigator.onLine !== false;
         connectivityStore.setState({
             browser: navigator.onLine === false ? "offline" : "available", networkObservedAt: Date.now(),
         });
@@ -171,7 +172,11 @@ export function getSocket(scope = captureSession()) {
             scheduler.pause();
             if (!socket.connected) updateSocket("disconnected");
             if (!socket.connected) recovery?.transportChanged();
-        } else { scheduler.wake(); recovery?.wake(); }
+        } else {
+            scheduler.wake();
+            if (returningOnline && socket.connected) recovery?.retry();
+            else recovery?.wake();
+        }
     };
     socket.on("connect", () => {
         if (!permitsSocketWork(scope)) { socket.disconnect(); return; }

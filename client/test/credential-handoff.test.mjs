@@ -231,7 +231,10 @@ test("protected verification distinguishes onboarding, invalid sessions and outa
     assert.equal((await probe()).status, 401);
     identityCookie = token("verified");
     backendResponse = Response.json({ issuance, transitionId, id: accountId, isOnboarded: false });
-    assert.equal((await (await probe()).json()).isOnboarded, false);
+    const verified = await (await probe()).json();
+    assert.equal(verified.isOnboarded, false);
+    assert.ok(verified.expiresAt > Date.now());
+    assert.equal("token" in verified, false);
     backendResponse = Response.json({ issuance, transitionId, id: accountId, isOnboarded: true });
     assert.equal((await verifyApplicationIdentity()).accountId, accountId);
     backendResponse = Response.json({ code: "AUTH_MISSING" }, { status: 401 });

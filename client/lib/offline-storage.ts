@@ -3,17 +3,20 @@ import { uuid } from "./transition-id";
 import { eligible } from "./transition-record";
 
 const databaseName = "chatspark-offline";
-const schemaVersion = 1;
-const stores = ["conversations", "messages", "outbox"] as const;
+const schemaVersion = 2;
+const metadataStores = ["conversations", "messages", "outbox"] as const;
+const stores = [...metadataStores, "snapshots"] as const;
 
 type Store = typeof stores[number];
+type MetadataStore = typeof metadataStores[number];
 type Rows = {
     conversations: { id: string; updatedAt: number };
     messages: { id: string; conversationId: string; createdAt: number };
     outbox: { id: string; conversationId: string; queuedAt: number; kind: "send-message" };
 };
 
-type Mutation = { [S in Store]: { store: S; put: Rows[S] } | { store: S; delete: string } }[Store];
+type Mutation = { [S in MetadataStore]: { store: S; put: Rows[S] } | { store: S; delete: string } }[MetadataStore];
+type EncryptedSnapshot = { ciphertext: ArrayBuffer; iv: Uint8Array<ArrayBuffer>; snapshotId: string };
 export type OfflinePartition = { accountId: string; transitionId: string };
 type StorageResult<T> = { ok: true; value: T } | { ok: false; reason: "session-changed" | "storage-failed" };
 
@@ -60,12 +63,10 @@ function openDatabase(): Promise<IDBDatabase> {
                 request.transaction?.abort();
                 return;
             }
-            if (event.oldVersion < 1) {
-                for (const store of stores) {
-                    const table = request.result.createObjectStore(store, { keyPath: ["accountId", "transitionId", "id"] });
-                    table.createIndex("account", "accountId");
-                    table.createIndex("partition", ["accountId", "transitionId"]);
-                }
+            for (const store of event.oldVersion < 1 ? stores : ["snapshots"]) {
+                const table = request.result.createObjectStore(store, { keyPath: ["accountId", "transitionId", "id"] });
+                table.createIndex("account", "accountId");
+                table.createIndex("partition", ["accountId", "transitionId"]);
             }
         };
         request.onsuccess = () => {
@@ -145,13 +146,45 @@ export function initializeOfflineStorage(scope: SessionScope) {
     });
 }
 
-export function readOfflineMetadata<S extends Store>(scope: SessionScope, store: S, id: string) {
+export function readOfflineMetadata<S extends MetadataStore>(scope: SessionScope, store: S, id: string) {
     return runOfflineTransaction<Rows[S] | undefined>(scope, [store], "readonly", (transaction, owner) => {
         if (!validId(store, id)) throw new TypeError("Invalid offline record ID");
         const request = transaction.objectStore(store).get([owner.accountId, owner.transitionId, id]);
         return () => request.result === undefined ? undefined
             : recordForStorage({ store, put: request.result } as Extract<Mutation, { put: unknown }>) as Rows[S];
     });
+}
+
+export function writeEncryptedSnapshot(scope: SessionScope, snapshot: EncryptedSnapshot, owns: () => boolean) {
+    return runOfflineTransaction(scope, ["snapshots"], "readwrite", (transaction, owner) => {
+        if (!owns()) throw new Error("Snapshot no longer authorized");
+        transaction.objectStore("snapshots").put({ ...owner, id: "latest", ...snapshot });
+        return () => undefined;
+    });
+}
+
+export function readEncryptedSnapshot(scope: SessionScope) {
+    return runOfflineTransaction<EncryptedSnapshot | undefined>(scope, ["snapshots"], "readonly", (transaction, owner) => {
+        const request = transaction.objectStore("snapshots").get([owner.accountId, owner.transitionId, "latest"]);
+        return () => request.result;
+    });
+}
+
+export async function deleteEncryptedSnapshot(owner: OfflinePartition, snapshotId: string) {
+    let database: IDBDatabase | undefined;
+    try {
+        database = await openDatabase();
+        const transaction = database.transaction("snapshots", "readwrite");
+        const done = transactionDone(transaction);
+        const table = transaction.objectStore("snapshots");
+        const key = [owner.accountId, owner.transitionId, "latest"];
+        const request = table.get(key);
+        request.onsuccess = () => {
+            if (request.result?.snapshotId === snapshotId) table.delete(key);
+        };
+        await done;
+    } catch { /* With the in-memory key discarded, cleanup can wait for partition retirement. */ }
+    finally { database?.close(); }
 }
 
 export function writeOfflineMetadata(scope: SessionScope, mutations: readonly Mutation[]) {

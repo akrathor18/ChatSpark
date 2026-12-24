@@ -155,7 +155,7 @@ Database `chatspark-offline`, version 1. All stores use `[accountId, transitionI
 | `messages` | MongoDB message ID, conversation ID and creation timestamp |
 | `outbox` | UUID operation ID, conversation ID, queue timestamp and reserved `send-message` kind |
 
-The native version-change transaction installs the stores atomically on first open. Version 1 only accepts the bounded metadata fields listed above. There is no text, participant-profile data, upload payload or executable operation in these rows. See the [local storage policy](DECISIONS.md#local-browser-storage-and-offline-authorization-policy).
+The native version-change transaction installs the stores atomically on first open. Version 1 stores contain only the bounded metadata listed above. Version 2 preserves them and adds `snapshots`, with the same partition key and indexes. The `latest` row contains a snapshot UUID, AES-GCM IV and ciphertext. The browser keeps the decryption key in memory. See the [local storage policy](DECISIONS.md#local-browser-storage-and-offline-authorization-policy).
 - Unsend clears encrypted content fields and sets `isUnsent`.
 - Editing is restricted in the service to the original sender and a 15-minute window.
 - Conversation membership is checked before a socket joins a conversation room.

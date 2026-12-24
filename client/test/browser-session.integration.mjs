@@ -231,9 +231,25 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
     const foreignTransition = crypto.randomUUID();
     const messageId = "355456789012345678901234";
     const outboxId = crypto.randomUUID();
-    await t.test("IndexedDB initializes version one, restricts writes and aborts a failed batch", async () => {
+    await t.test("IndexedDB upgrades version one, retains metadata and aborts a failed batch", async () => {
+        await first(`new Promise((resolve, reject) => {
+            const open = indexedDB.open("chatspark-offline", 1);
+            open.onupgradeneeded = () => {
+                for (const name of ["conversations", "messages", "outbox"]) {
+                    const table = open.result.createObjectStore(name, { keyPath: ["accountId", "transitionId", "id"] });
+                    table.createIndex("account", "accountId");
+                    table.createIndex("partition", ["accountId", "transitionId"]);
+                }
+                open.transaction.objectStore("conversations").put({
+                    accountId: "${accountId}", transitionId: session.getState().verifiedTransition, id: "${conversationId}", updatedAt: 99,
+                });
+            };
+            open.onsuccess = () => { open.result.close(); resolve(true); };
+            open.onerror = () => reject(open.error);
+        })`);
         assert.deepEqual(await first('offlineStorage.initializeOfflineStorage(sessionModule.captureSession())'), { ok: true });
-        assert.deepEqual(await first('indexedDB.databases()'), [{ name: "chatspark-offline", version: 1 }]);
+        assert.deepEqual(await first('indexedDB.databases()'), [{ name: "chatspark-offline", version: 2 }]);
+        assert.equal((await first('readOfflineStore("conversations")'))[0].updatedAt, 99);
         assert.deepEqual(await first(`offlineStorage.writeOfflineMetadata(sessionModule.captureSession(), [
             { store: "conversations", put: { id: "${conversationId}", updatedAt: 1, token: "fixture" } },
             { store: "messages", put: { id: "${messageId}", conversationId: "${conversationId}", createdAt: 2, content: "fixture" } },
@@ -378,13 +394,13 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
         assert.deepEqual(await observer(`(async () => {
             const scope = sessionModule.captureSession();
             await new Promise((resolve, reject) => {
-                const upgrade = indexedDB.open("chatspark-offline", 2);
+                const upgrade = indexedDB.open("chatspark-offline", 3);
                 upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
                 upgrade.onerror = () => reject(upgrade.error);
             });
             return offlineStorage.initializeOfflineStorage(scope);
         })()`), { ok: false, reason: "storage-failed" });
-        assert.deepEqual(await observer('indexedDB.databases()'), [{ name: "chatspark-offline", version: 2 }]);
+        assert.deepEqual(await observer('indexedDB.databases()'), [{ name: "chatspark-offline", version: 3 }]);
     });
 });
 
@@ -405,7 +421,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
     const conversationId = "234567890123456789012345";
     const otherConversationId = "234567890123456789012346";
     const peerId = "345678901234567890123456";
-    const identity = { accountId, transitionId, issuance: crypto.randomUUID(), isOnboarded: true };
+    const identity = { accountId, transitionId, issuance: crypto.randomUUID(), isOnboarded: true,
+        expiresAt: Date.now() + 2 * 24 * 60 * 60 * 1000 };
     const createdAt = "2026-12-14T09:15:30.123Z";
     const row = n => ({ _id: n.toString(16).padStart(24, "0"), senderId: peerId, conversationId,
         createdAt, replyTo: n === 100 ? { _id: (99).toString(16).padStart(24, "0"),
@@ -416,6 +433,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
     let newestReads;
     let socket;
     let sent;
+    let snapshotWithdrawn = false;
+    let snapshotAccessRevoked = false;
     const pendingInfo = new Map();
     const server = createServer((req, res) => {
         const url = new URL(req.url, "http://127.0.0.1");
@@ -432,7 +451,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
         } });
         if (pathname === "/api/gateway/conversations") return send({ data: [{
             conversationId, user: { _id: peerId, name: "History peer", username: "peer" }, lastMessage: "opening",
-        }, { conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" } }] });
+        }, { conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" } }]
+            .filter(row => !snapshotAccessRevoked || row.conversationId !== conversationId) });
         if (pathname === "/api/gateway/auth/socket-ticket") return send({ ticket: "fixture-only" });
         const infoMatch = pathname.match(/^\/api\/gateway\/messages\/([a-f0-9]{24})\/info$/);
         if (infoMatch) {
@@ -443,6 +463,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
             return send({ messages: [{ ...row(200), conversationId: otherConversationId, content: "Other conversation" }], hasMore: false, nextCursor: null });
         }
         if (pathname === "/api/gateway/messages/" + conversationId) {
+            if (snapshotAccessRevoked) { res.statusCode = 404; return send({ message: "Not found" }); }
             assert.equal(url.searchParams.get("pagination"), "cursor");
             if (url.searchParams.has("beforeId")) {
                 assert.equal(url.searchParams.get("beforeId"), row(51)._id);
@@ -453,7 +474,9 @@ test("Chromium keeps a visible message anchored while older history and a live m
                 return;
             }
             newestReads++;
-            return send({ messages: rows(51, 100), hasMore: true, nextCursor: { createdAt, id: row(51)._id } });
+            const messages = rows(51, 100);
+            if (snapshotWithdrawn) messages[49] = { ...messages[49], isUnsent: true, content: "" };
+            return send({ messages, hasMore: true, nextCursor: { createdAt, id: row(51)._id } });
         }
         if (url.pathname.startsWith("/api/gateway/")) return send({ data: [], success: true });
         return handle(req, res);
@@ -463,7 +486,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
         socket = client;
         client.on("register_user", ack => { if (typeof ack === "function") ack({ ok: true }); });
         client.on("get_online_users", ack => { if (typeof ack === "function") ack({ ok: true, users: [] }); });
-        client.on("set_active_conversation", (payload, ack) => ack({ ok: true, conversationId: payload.conversationId, canSend: Boolean(payload.conversationId) }));
+        client.on("set_active_conversation", (payload, ack) => ack(snapshotAccessRevoked && payload.conversationId === conversationId
+            ? { ok: false, code: "UNAVAILABLE" } : { ok: true, conversationId: payload.conversationId, canSend: Boolean(payload.conversationId) }));
         client.on("send_message", payload => { sent = payload; });
     });
     server.listen(0, "127.0.0.1");
@@ -502,6 +526,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
         holdOlder = true;
         newestReads = 0;
         sent = undefined;
+        snapshotWithdrawn = false;
+        snapshotAccessRevoked = false;
         const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {
             init, ready: 'document.body?.innerText.includes("@peer")',
             cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
@@ -674,6 +700,83 @@ test("Chromium keeps a visible message anchored while older history and a live m
             await page.mouse('document.querySelector(\'[role="dialog"] [data-slot="dialog-close"]\')', true);
             await until(() => page('!document.querySelector(\'[role="dialog"]\')'), 150, "Info B closed");
             console.log("Delayed Message Info withdrawal race passed");
+
+            const button = label => `[...document.querySelectorAll("main button")].find(el => el.textContent.trim() === "${label}")`;
+            const save = async () => {
+                await until(() => page(`Boolean(${button("Save this chat for offline viewing")})`), 150, "Snapshot opt-in ready");
+                await page(`${button("Save this chat for offline viewing")}.click(); true`);
+                await until(() => page(`Boolean(${button("Remove offline snapshot")})`), 150, "Snapshot saved");
+            };
+            const network = available => page(`
+                Object.defineProperty(navigator, "onLine", { configurable: true, value: ${available} });
+                window.dispatchEvent(new Event("${available ? "online" : "offline"}")); true
+            `);
+            assert.equal(await page('indexedDB.databases().then(rows => rows.some(row => row.name === "chatspark-offline"))'), false);
+            await save();
+            const stored = await page(`new Promise((resolve, reject) => {
+                const open = indexedDB.open("chatspark-offline");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const db = open.result;
+                    const read = db.transaction("snapshots").objectStore("snapshots").getAll();
+                    read.onsuccess = () => {
+                        const [record] = read.result;
+                        db.close();
+                        resolve({ keys: Object.keys(record).sort(), encrypted: record.ciphertext instanceof ArrayBuffer,
+                            containsText: new TextDecoder().decode(record.ciphertext).includes("history message 100") });
+                    };
+                };
+            })`);
+            assert.deepEqual(stored, { keys: ["accountId", "ciphertext", "id", "iv", "snapshotId", "transitionId"],
+                encrypted: true, containsText: false });
+            await network(false);
+            await until(() => page('document.querySelector("main ul")?.innerText.includes("history message 100")'), 150, "Authorized snapshot shown offline");
+            assert.equal(await page('document.querySelector("main")?.innerText.includes("may not reflect remote changes")'), true);
+            assert.equal(await page('Boolean(document.querySelector("textarea"))'), false);
+
+            const recoveryReads = newestReads;
+            snapshotWithdrawn = true;
+            await network(true);
+            await until(() => newestReads > recoveryReads, 150, "Server revalidation after offline");
+            await save();
+            await network(false);
+            await until(() => page('Boolean(document.querySelector("main ul"))'), 150, "Snapshot reopened before expiry");
+            assert.equal(await page('document.querySelector("main ul").innerText.includes("history message 100")'), false);
+            await page(`window.snapshotClock = Date.now;
+                Date.now = () => window.snapshotClock() + 24 * 60 * 60 * 1000 + 1;
+                dispatchEvent(new Event("focus")); true`);
+            await until(() => page('document.querySelector("main")?.innerText.includes("No authorized snapshot")'), 150, "Snapshot expired at 24 hours");
+            await page("Date.now = window.snapshotClock; true");
+            await network(true);
+            await save();
+            await network(false);
+            await until(() => page('Boolean(document.querySelector("main ul"))'), 150, "Snapshot shown before cross-tab invalidation");
+            await page(`(() => {
+                const key = "chatspark.offline.snapshot-revision";
+                localStorage.setItem(key, crypto.randomUUID());
+                dispatchEvent(new StorageEvent("storage", { key })); return true;
+            })()`);
+            await until(() => page('document.querySelector("main")?.innerText.includes("No authorized snapshot")'), 150, "Cross-tab mutation hid snapshot");
+            await network(true);
+            await save();
+            await network(false);
+            await until(() => page('Boolean(document.querySelector("main ul"))'), 150, "Snapshot shown before access denial");
+            snapshotAccessRevoked = true;
+            await network(true);
+            await until(() => page('document.querySelector("aside") && !document.querySelector("aside").innerText.includes("@peer")'), 150, "Revoked conversation removed on reconnect");
+            assert.equal(await page('Boolean(document.querySelector("main ul"))'), false);
+            await select("@other");
+            await save();
+            await network(false);
+            await until(() => page('document.querySelector("main ul")?.innerText.includes("Other conversation")'), 150, "Snapshot shown before session denial");
+            await page(`(() => {
+                const key = "chatspark.session.v1.deny." + crypto.randomUUID();
+                localStorage.setItem(key, "${transitionId}");
+                dispatchEvent(new StorageEvent("storage", { key })); return true;
+            })()`);
+            await until(() => page('!document.querySelector("[data-private-root]") && !document.body.innerText.includes("Other conversation")'),
+                150, "Durable session denial concealed the snapshot");
+            await page(`localStorage.removeItem(Object.keys(localStorage).find(key => key.startsWith("chatspark.session.v1.deny."))); true`);
         }
 
         console.log(`History run ${run}: withdrawal, optimistic confirmation and composer assertions completed`);

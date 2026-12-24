@@ -40,11 +40,13 @@ Shared concerns include:
 
 ### IndexedDB foundation
 
-`client/lib/offline-storage.ts` opens the database on demand. Its typed API initializes the schema, reads metadata by key, and commits batches of puts and deletes across stores. A batch resolves after commit. Browser denial, blocked upgrades, newer schemas, quota failures and transaction aborts return a storage failure without changing online authentication. No chat screen, history fetch or send handler writes to IndexedDB.
+`client/lib/offline-storage.ts` opens the database on demand. Its typed API initializes the schema, reads metadata by key, and commits batches of puts and deletes across stores. A batch resolves after commit. Browser denial, blocked upgrades, newer schemas, quota failures and transaction aborts return a storage failure without changing online authentication.
 
 The browser session coordinator remains the authority. Each operation requires the current verified account, issuance, document generation, signal and durable transition eligibility. IndexedDB records use the account and the opaque local transition UUID as a partition key. Session termination aborts in-flight operations and a second ownership check discards stale results. Once a logout, account deletion or a credential replacement retires the current transition, the coordinator requests cleanup of that partition. A delayed cleanup targets only that transition. Initialization also removes older partitions for the verified account. Local durable denial is independent of the cleanup result.
 
 When a cleanup is interrupted, the next document can resume it from an opaque localStorage transition marker. The cleanup checks that the marker's transition is no longer the browser's current transition or has been specifically denied. It rechecks before deleting matching IndexedDB rows and removes the marker after commit.
+
+The chat screen saves a snapshot only after an explicit user action. It fetches the latest authorized history page and confirms the conversation is still on the authorized first sidebar page. It stores at most 50 message texts and minimal display metadata with a 1 MiB payload limit. A separate read-only offline screen opens the snapshot within the verified document and original authorization deadline. Reconnection discards it and reruns the authoritative chat recovery flow. Withdrawal, edit, access and delete observations retire the snapshot both locally and in other tabs through an opaque revision marker. Reload or document lock destroys the in-memory key.
 
 ## Frontend API errors
 
@@ -136,7 +138,7 @@ Important: the supplied source contains more than one crypto implementation path
 - `client/lib/socket.ts` uses `NEXT_PUBLIC_SOCKET_URL`, with a localhost development fallback.
 - README structure/stack descriptions are not perfectly aligned with package manifests and actual source. Prefer code and manifests.
 - Run the frontend API error regression suite from `client/` with `node test/api-error.test.mjs` on Node.js 22.15 or later. It uses the existing TypeScript compiler and the built-in Node test runner.
-- Neither package manifest declares a test script. Run the conversation authorization regression tests from `server/` with `npm run build` followed by `node test/conversationAuthorization.test.mjs`. The tests use Node's built-in test runner and replace MongoDB collection I/O and socket transport with fixtures.
+- Choose checks under the [risk-based testing policy](../AGENTS.md#risk-based-testing-policy). Neither package manifest declares a test script. When conversation authorization is affected, run `npm run build` in `server/` to compile the modules the fixture imports, then run `node test/conversationAuthorization.test.mjs`. The tests use Node's built-in test runner and replace MongoDB collection I/O and socket transport with fixtures.
 
 ### Phase 2D.1 connectivity
 

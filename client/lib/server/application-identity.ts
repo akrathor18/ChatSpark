@@ -5,7 +5,7 @@ import { cookies, headers } from "next/headers";
 import { applicationCookieName, isSessionToken, proxyHeaders, trustedBackend } from "./application-session";
 
 type Identity =
-    | { kind: "authenticated"; accountId: string; issuance: string; transitionId: string; isOnboarded: boolean }
+    | { kind: "authenticated"; accountId: string; issuance: string; transitionId: string; isOnboarded: boolean; expiresAt?: number }
     | { kind: "unauthenticated" | "unavailable" };
 
 export const verifyApplicationIdentity = cache(async (): Promise<Identity> => {
@@ -28,7 +28,11 @@ export const verifyApplicationIdentity = cache(async (): Promise<Identity> => {
         const { id, isOnboarded, issuance, transitionId } = await response.json();
         if (typeof id !== "string" || !/^[a-f0-9]{24}$/i.test(id) ||
             typeof isOnboarded !== "boolean" || !uuid(issuance) || !uuid(transitionId)) return { kind: "unavailable" };
-        return { kind: "authenticated", accountId: id.toLowerCase(), issuance, transitionId, isOnboarded };
+        // The upstream has authenticated this exact token. Only expose its expiry.
+        const { exp } = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+        const expiresAt = exp * 1000;
+        return { kind: "authenticated", accountId: id.toLowerCase(), issuance, transitionId, isOnboarded,
+            ...(typeof exp === "number" && Number.isSafeInteger(expiresAt) && { expiresAt }) };
     } catch {
         return { kind: "unavailable" };
     }

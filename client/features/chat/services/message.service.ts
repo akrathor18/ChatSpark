@@ -5,6 +5,7 @@ import { createMessageSubmission, type MessageSubmission } from "../utils/messag
 
 export type MessageCursor = { createdAt: string; id: string };
 type HistoryRow = { replyTo?: { _id?: string; id?: string } | null; _id: string; createdAt: string; conversationId: string;
+    content?: unknown; isUnsent?: unknown;
     senderId?: string | { _id: string }; clientMessageId?: string };
 type HistoryPage = { messages: HistoryRow[]; nextCursor: MessageCursor | null; hasMore: boolean };
 

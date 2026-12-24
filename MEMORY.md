@@ -3,9 +3,10 @@
 ## Current milestone — Phase 5 private chat cache
 
 - The Phase 3 and Phase 4 baseline is committed separately as `4d56e24` and `ee1ff6a`. The final tree matches the original combined commit `15b89a8`, retained on a local backup branch.
-- Phase 5 follows the offline caching scope. The checked-in policy requires an approved private-cache authorization and retention design, explicit opt-in, and interrupted cleanup handling before private writes are enabled. See `docs/OFFLINE_PROGRESS.md`.
-- Interrupted IndexedDB cleanup now survives a document restart through an opaque transition marker. The Chromium regression verified that cleanup resumes after storage becomes available and preserves both the eligible transition and an unrelated partition. Private-content cache activation remains pending the offline access policy.
+- Phase 5 uses the approved, explicitly saved offline snapshot policy. IndexedDB v2 stores one bounded encrypted snapshot per account transition. Its non-extractable key stays in the visible verified document, and access expires within 24 hours or at credential expiration, whichever comes first. Reload fails closed. Recovery discards the old snapshot and refreshes from the server. See `docs/OFFLINE_PROGRESS.md`.
+- Interrupted IndexedDB cleanup survives a document restart through an opaque transition marker. The Chromium regression verified that cleanup resumes after storage becomes available and preserves both the eligible transition and an unrelated partition.
 - Production deployment remains blocked on a populated-collection run of the message idempotency index on a representative disposable MongoDB replica set.
+- Phase 5 finished local verification. The full Node suites passed (74 client and 38 server), along with both production builds, standalone TypeScript, focused ESLint, the protected shell and both Chromium fixtures. Phase 6 durable delivery is next.
 
 ## Phase 3 and Phase 4 acceptance
 
@@ -14,7 +15,7 @@
 - Phase 4 adds version 1 of a native IndexedDB metadata schema with verified account and transition ownership, scoped transactions, cleanup integrated with durable session denial, and failure handling. Browser chat content remains in memory. Offline caching, durable dispatch and synchronization are later milestones. The local plaintext, authorization and retention policy is in `docs/DECISIONS.md`.
 - Milestone verification passed for 74 client and 38 server Node tests, both production builds and standalone TypeScript checks, focused ESLint with zero findings, protected-shell 1/1, Chromium cross-tab and IndexedDB 7/7, and Chromium history 6/6. Each final history run held message 52 within 0.75 px and verified the outgoing UUID and canonical row reconciliation. A cross-tab attempt under concurrent build load timed out. The isolated rerun passed with bounded fixture browser shutdown.
 - The disposable MongoDB 8.2 smoke test passed explicit index provisioning on an empty collection, legacy inserts, six concurrent duplicate requests and rollback/retry after a forced summary failure. The optional prefilled rollout check failed when the local Windows MongoDB process crashed during index creation with `0xC000001D`. Verify index creation on a populated disposable replica set that represents the target before deploying. No production index or data was changed.
-- After milestone review, provision the rollout index separately before any deployment and review the Phase 5 private-cache authorization and interrupted-purge design. Track unrelated maintenance in `docs/TECHNICAL_DEBT.md`.
+- After milestone review, provision the rollout index separately before any deployment. Track unrelated maintenance in `docs/TECHNICAL_DEBT.md`.
 
 ## Delete Chat rollback freshness correction during Phase 2D.3
 

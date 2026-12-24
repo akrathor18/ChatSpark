@@ -5,17 +5,17 @@
 | Phase 2D.3–2D.4 | Accepted. Authoritative recovery and delivery readiness are in `bb686b1`. |
 | Phase 3 | Implemented in `4d56e24`. Stable keyed sends, canonical confirmation and atomic summary writes. |
 | Phase 4 | Implemented in `ee1ff6a`. Session-owned IndexedDB, version 1 metadata schema and partition cleanup. |
-| Phase 5 | In progress. Private chat caching and interrupted cleanup. |
+| Phase 5 | Implemented and verified locally. Encrypted read-only chat snapshots and interrupted cleanup. |
 | Phase 6 | Future milestone. Durable message delivery with the existing idempotency key. |
 | Phase 7 | Future milestone. Automatic synchronization. |
 
 ## Phase 5 scope
 
-The phase sequence follows the milestone instructions and the checked-in [local storage policy](DECISIONS.md#local-browser-storage-and-offline-authorization-policy). Phase 5 starts with interrupted cleanup, using the existing IndexedDB stores and session boundary. The application still retains chat content in memory. Private cache activation requires an approved retention and authorization policy and an explicit browser opt-in.
+Phase 5 implements the approved [private cache policy](DECISIONS.md#local-browser-storage-and-offline-authorization-policy). The chat screen uses the existing history, conversation list and session verification endpoints to authorize a single explicitly saved encrypted snapshot and renders it separately from live chat. Reconnection discards it and reuses the existing authorization and history recovery flow. Offline reload fails closed because the ephemeral decryption key and verified document continuity do not survive reload.
 
 The browser records an opaque purge marker before retiring a known transition. It retries marked cleanup after reload or a later session reconciliation. A marker alone cannot authorize deleting the current partition. Cleanup requires targeted durable denial or evidence that the browser has moved past that transition. One IndexedDB transaction clears the marked rows across the stores. Storage failure leaves the marker for another attempt without delaying logout.
 
-Verified locally with 74 client Node tests, eight Chromium session and IndexedDB assertions, the protected-shell integration, standalone TypeScript, focused ESLint, the production client build and `git diff --check`. The production build reported four existing warnings.
+Final verification passed for 74 client and 38 server Node tests, both production builds, standalone TypeScript, focused ESLint, the protected-shell integration, Chromium cross-tab and IndexedDB checks (8/8), Chromium history and snapshot checks (6/6), and `git diff --check`. Chromium verified opt-in, encrypted storage, the 24-hour cutoff, cross-tab invalidation, withdrawal reconciliation and concealment after session denial. Focused ESLint reported seven existing warnings and no errors.
 
 ## Unresolved production deployment blocker
 
