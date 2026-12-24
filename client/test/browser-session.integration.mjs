@@ -127,7 +127,13 @@ async function browser(profile) {
             return evaluate;
         },
         async close() {
-            if (child.exitCode === null) await call("Browser.close");
+            if (child.exitCode === null && child.signalCode === null) {
+                await Promise.race([
+                    call("Browser.close").catch(() => {}).then(() => closed),
+                    delay(5000, undefined, { ref: false }),
+                ]);
+                if (child.exitCode === null && child.signalCode === null) child.kill();
+            }
             await closed;
         },
     };
@@ -149,7 +155,7 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
     const accountId = "123456789012345678901234";
     let issuedAccount = accountId;
     const files = new Map();
-    for (const name of ["browser-session", "transition-id", "transition-record", "session"]) {
+    for (const name of ["browser-session", "transition-id", "transition-record", "session", "offline-storage"]) {
         const source = await readFile(new URL("../lib/" + name + ".ts", import.meta.url), "utf8");
         files.set("/" + name, ts.transpileModule(source, { compilerOptions: {
             target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
@@ -178,6 +184,23 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
                 import { sessionStore } from '/session';
                 if (location.search) window.BroadcastChannel = undefined;
                 window.sessionModule = await import("/session");
+                window.offlineStorage = await import("/offline-storage");
+                window.readOfflineStore = async (table, fixture) => {
+                    const database = await new Promise((resolve, reject) => {
+                        const request = indexedDB.open("chatspark-offline");
+                        request.onsuccess = () => resolve(request.result);
+                        request.onerror = () => reject(request.error);
+                    });
+                    try {
+                        return await new Promise((resolve, reject) => {
+                            const transaction = database.transaction(table, fixture ? "readwrite" : "readonly");
+                            const store = transaction.objectStore(table);
+                            const request = fixture ? store.put(fixture) : store.getAll();
+                            transaction.oncomplete = () => resolve(request.result);
+                            transaction.onabort = () => reject(transaction.error);
+                        });
+                    } finally { database.close(); }
+                };
                 window.adapter = adapter;
                 window.session = sessionStore;
                 adapter.mountCoordination();
@@ -202,11 +225,86 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
     await first("adapter.reconcile()");
     await until(() => peer('session.getState().status === "active"'));
     assert.equal(await first('session.getState().status'), "active");
+    const conversationId = "255456789012345678901234";
+    const rolledBackId = "255456789012345678901235";
+    const otherAccount = "123456789012345678901235";
+    const foreignTransition = crypto.randomUUID();
+    const messageId = "355456789012345678901234";
+    const outboxId = crypto.randomUUID();
+    await t.test("IndexedDB initializes version one, restricts writes and aborts a failed batch", async () => {
+        assert.deepEqual(await first('offlineStorage.initializeOfflineStorage(sessionModule.captureSession())'), { ok: true });
+        assert.deepEqual(await first('indexedDB.databases()'), [{ name: "chatspark-offline", version: 1 }]);
+        assert.deepEqual(await first(`offlineStorage.writeOfflineMetadata(sessionModule.captureSession(), [
+            { store: "conversations", put: { id: "${conversationId}", updatedAt: 1, token: "fixture" } },
+            { store: "messages", put: { id: "${messageId}", conversationId: "${conversationId}", createdAt: 2, content: "fixture" } },
+            { store: "outbox", put: { id: "${outboxId}", conversationId: "${conversationId}", queuedAt: 3, kind: "send-message", password: "fixture" } },
+        ])`), { ok: true });
+        const transitionId = await first('session.getState().verifiedTransition');
+        assert.deepEqual(await first('readOfflineStore("messages")'), [
+            { accountId, transitionId, id: messageId, conversationId, createdAt: 2 },
+        ]);
+        assert.deepEqual(await first('readOfflineStore("outbox")'), [
+            { accountId, transitionId, id: outboxId, conversationId, queuedAt: 3, kind: "send-message" },
+        ]);
+        assert.deepEqual(await first(`offlineStorage.writeOfflineMetadata(sessionModule.captureSession(), [
+            { store: "conversations", put: { id: "${rolledBackId}", updatedAt: 1 } },
+            { store: "outbox", put: { id: "invalid", conversationId: "${conversationId}", queuedAt: 3, kind: "send-message" } },
+        ])`), { ok: false, reason: "storage-failed" });
+        assert.deepEqual(await first('readOfflineStore("conversations")'), [
+            { accountId, transitionId, id: conversationId, updatedAt: 1 },
+        ]);
+        await first(`readOfflineStore("conversations", {
+            accountId: "${otherAccount}", transitionId: "${foreignTransition}", id: "${conversationId}", updatedAt: 8,
+        })`);
+        assert.deepEqual(await first(`offlineStorage.readOfflineMetadata(sessionModule.captureSession(),
+            "conversations", "${conversationId}")`), { ok: true, value: { id: conversationId, updatedAt: 1 } });
+        assert.deepEqual(await first(`offlineStorage.readOfflineMetadata(
+            { ...sessionModule.captureSession(), accountId: "${otherAccount}" }, "conversations", "${conversationId}")`),
+        { ok: false, reason: "session-changed" });
+    });
+    await t.test("unavailable IndexedDB leaves online session access intact", async () => {
+        assert.deepEqual(await first(`(async () => {
+            const open = indexedDB.open;
+            indexedDB.open = () => { throw new DOMException("Fixture denial", "SecurityError"); };
+            try { return await offlineStorage.initializeOfflineStorage(sessionModule.captureSession()); }
+            finally { indexedDB.open = open; }
+        })()`), { ok: false, reason: "storage-failed" });
+        assert.equal(await first('session.getState().status'), "active");
+    });
+    await t.test("session loss aborts an already queued IndexedDB write", async () => {
+        assert.deepEqual(await first(`(async () => {
+            const scope = sessionModule.captureSession();
+            const originalPut = IDBObjectStore.prototype.put;
+            IDBObjectStore.prototype.put = function (...args) {
+                const request = originalPut.apply(this, args);
+                sessionModule.terminateSession();
+                return request;
+            };
+            try {
+                return await offlineStorage.writeOfflineMetadata(scope,
+                    [{ store: "conversations", put: { id: "${rolledBackId}", updatedAt: 1 } }]);
+            } finally { IDBObjectStore.prototype.put = originalPut; }
+        })()`), { ok: false, reason: "session-changed" });
+        await first("adapter.reconcile()");
+        assert.equal(await first('session.getState().status'), "active");
+        assert.ok((await first('readOfflineStore("conversations")')).every(row => row.id !== rolledBackId));
+    });
+    await peer("window.oldScope = sessionModule.captureSession(); true");
     await peer("window.oldSignal = session.getState().controller.signal; true");
     await first.offline(true);
     assert.equal(await first('adapter.credentialOperation("logout", () => fetch("/logout", { method: "POST" }))'), false);
     await first.offline(false);
     await until(() => peer('oldSignal.aborted && session.getState().status === "locked"'));
+    await t.test("offline logout denies reads and clears only the retiring partition", async () => {
+        assert.deepEqual(await peer(`offlineStorage.readOfflineMetadata(oldScope, "conversations", "${conversationId}")`),
+            { ok: false, reason: "session-changed" });
+        await until(async () => (await first('readOfflineStore("conversations")')).length === 1);
+        assert.deepEqual(await first('readOfflineStore("conversations")'), [
+            { accountId: otherAccount, transitionId: foreignTransition, id: conversationId, updatedAt: 8 },
+        ]);
+        assert.deepEqual(await first('readOfflineStore("messages")'), []);
+        assert.deepEqual(await first('readOfflineStore("outbox")'), []);
+    });
     const afterLogout = reads;
     await first("window.dispatchEvent(new Event('online')); true");
     await first.reload();
@@ -227,14 +325,43 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
     const firstIssuance = await observer("session.getState().issuance");
     assert.equal(await explicitLogin(), true);
     await until(() => observer(`session.getState().status === "active" && session.getState().issuance !== "${firstIssuance}"`));
-    issuedAccount = "123456789012345678901235";
+    assert.deepEqual(await observer(`(async () => {
+        window.replacedScope = sessionModule.captureSession();
+        return offlineStorage.writeOfflineMetadata(replacedScope, [
+            { store: "conversations", put: { id: "${conversationId}", updatedAt: 3 } },
+        ]);
+    })()`), { ok: true });
+    issuedAccount = otherAccount;
     assert.equal(await explicitLogin(), true);
     await reopened("adapter.reconcile()");
     await until(() => observer(`session.getState().accountId === "${issuedAccount}"`));
+    await t.test("account replacement fences the old scope and removes its rows", async () => {
+        assert.deepEqual(await observer(`offlineStorage.readOfflineMetadata(replacedScope,
+            "conversations", "${conversationId}")`), { ok: false, reason: "session-changed" });
+        assert.deepEqual(await observer(`offlineStorage.readOfflineMetadata(sessionModule.captureSession(),
+            "conversations", "${conversationId}")`), { ok: true });
+        await until(async () => (await observer('readOfflineStore("conversations")')).every(row => row.accountId === otherAccount));
+        assert.deepEqual(await observer('offlineStorage.initializeOfflineStorage(sessionModule.captureSession())'), { ok: true });
+        assert.deepEqual(await observer('readOfflineStore("conversations")'), []);
+    });
     await observer("window.disposals = 0; sessionModule.setSocketDisposer(() => window.disposals++); true");
     assert.equal(await reopened('adapter.credentialOperation("delete", async () => true)'), true);
     await until(() => observer('session.getState().status === "locked" && disposals === 1'));
     assert.equal(logouts, 0);
+    await t.test("a newer IndexedDB version fails closed without downgrading the schema", async () => {
+        assert.equal(await explicitLogin(), true);
+        await until(() => observer('session.getState().status === "active"'));
+        assert.deepEqual(await observer(`(async () => {
+            const scope = sessionModule.captureSession();
+            await new Promise((resolve, reject) => {
+                const upgrade = indexedDB.open("chatspark-offline", 2);
+                upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
+                upgrade.onerror = () => reject(upgrade.error);
+            });
+            return offlineStorage.initializeOfflineStorage(scope);
+        })()`), { ok: false, reason: "storage-failed" });
+        assert.deepEqual(await observer('indexedDB.databases()'), [{ name: "chatspark-offline", version: 2 }]);
+    });
 });
 
 

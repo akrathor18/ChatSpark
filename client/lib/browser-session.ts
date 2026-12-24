@@ -1,5 +1,6 @@
 import { uuid } from "./transition-id";
 import { captureSession, isCurrentSession, sessionStore, terminateSession, type SessionScope } from "./session";
+import { clearOfflinePartition, type OfflinePartition } from "./offline-storage";
 import { commitEligible, denials, eligible, invalidateHead, namespace, ownsPending, positive,
     publishDenial, readHead, retire, writeRecord, type Operation, type RecordState } from "./transition-record";
 
@@ -15,6 +16,14 @@ let blockedId: string | undefined;
 let lastVerified = 0;
 let attached = false;
 let documentEpoch = 0;
+let offlineOwner: OfflinePartition | undefined;
+
+function retireOfflineStorage(next?: OfflinePartition) {
+    const previous = offlineOwner;
+    if (!previous || (previous.transitionId === next?.transitionId && previous.accountId === next.accountId)) return;
+    offlineOwner = undefined;
+    void clearOfflinePartition(previous);
+}
 
 function lock(notice?: string) {
     verification?.abort();
@@ -34,6 +43,7 @@ function storageFailure(id: string) {
     try {
         if (!uuid(signalId)) signalId = crypto.randomUUID();
         publishDenial(crypto.randomUUID(), uuid(id) ? id : "1");
+        retireOfflineStorage();
         lock("This browser is locked. Session storage could not be verified. Sign in explicitly to continue.");
     } catch {
         lock(storageNotice);
@@ -77,6 +87,7 @@ function denyVerified(id: string) {
         if (readHead()?.id !== id) return;
         // A delayed failure cannot deny a later credential transition.
         publishDenial(crypto.randomUUID(), id);
+        retireOfflineStorage();
         notify(id);
     } catch { storageFailure(id); }
 }
@@ -90,10 +101,12 @@ function lockedNotice(record: RecordState | null) {
 }
 
 export async function reconcile(force = false) {
-    if (!attached || document.visibilityState === "hidden") return;
+    if (!attached) return;
     let controller: AbortController | undefined;
     try {
         const record = eligible();
+        if (offlineOwner && record?.id !== offlineOwner.transitionId) retireOfflineStorage();
+        if (document.visibilityState === "hidden") return;
         if (!record || blockedId === record.id || !navigator.locks) {
             lock(lockedNotice(readHead()));
             return;
@@ -113,11 +126,15 @@ export async function reconcile(force = false) {
             return;
         }
         lastVerified = Date.now();
+        const nextOwner = { accountId: result.accountId, transitionId: record.id };
+        retireOfflineStorage(nextOwner);
+        offlineOwner = nextOwner;
         sessionStore.setState({ status: "active", verifiedTransition: record.id, accountId: result.accountId,
             issuance: result.issuance, onboarded: result.isOnboarded, generation: sessionStore.getState().generation + 1,
             controller: new AbortController(), notice: null, ambiguous: false });
         document.documentElement.setAttribute("data-private-visible", "");
     } catch {
+        if (!controller && document.visibilityState === "hidden") return;
         if (!controller) storageFailure(blockedId ?? sessionStore.getState().verifiedTransition ?? "");
         else if (!controller.signal.aborted) {
             lock("Authentication is temporarily unavailable.");
@@ -209,6 +226,7 @@ export async function credentialOperation(op: Operation,
         }
         publishDenial(id, positive(op) ? "1" : head?.id);
         persisted = true;
+        retireOfflineStorage();
         notify(id);
         if (!navigator.locks) {
             invalidateHead();

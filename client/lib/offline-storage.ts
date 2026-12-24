@@ -1,0 +1,202 @@
+import { isCurrentSession, sessionStore, type SessionScope } from "./session";
+import { uuid } from "./transition-id";
+import { eligible } from "./transition-record";
+
+const databaseName = "chatspark-offline";
+const schemaVersion = 1;
+const stores = ["conversations", "messages", "outbox"] as const;
+
+type Store = typeof stores[number];
+type Rows = {
+    conversations: { id: string; updatedAt: number };
+    messages: { id: string; conversationId: string; createdAt: number };
+    outbox: { id: string; conversationId: string; queuedAt: number; kind: "send-message" };
+};
+
+type Mutation = { [S in Store]: { store: S; put: Rows[S] } | { store: S; delete: string } }[Store];
+export type OfflinePartition = { accountId: string; transitionId: string };
+type StorageResult<T> = { ok: true; value: T } | { ok: false; reason: "session-changed" | "storage-failed" };
+
+const mongoId = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{24}$/.test(id);
+const timestamp = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const validId = (store: Store, id: string) => store === "outbox" ? uuid(id) : mongoId(id);
+const storageFailed = { ok: false, reason: "storage-failed" } as const;
+const sessionChanged = { ok: false, reason: "session-changed" } as const;
+
+function recordForStorage(mutation: Extract<Mutation, { put: unknown }>) {
+    // Copy an explicit allowlist, even when a structurally typed caller passes a wider object.
+    switch (mutation.store) {
+        case "conversations": {
+            const { id, updatedAt } = mutation.put;
+            if (mongoId(id) && timestamp(updatedAt)) return { id, updatedAt };
+            break;
+        }
+        case "messages": {
+            const { id, conversationId, createdAt } = mutation.put;
+            if (mongoId(id) && mongoId(conversationId) && timestamp(createdAt)) return { id, conversationId, createdAt };
+            break;
+        }
+        case "outbox": {
+            const { id, conversationId, queuedAt, kind } = mutation.put;
+            if (uuid(id) && mongoId(conversationId) && timestamp(queuedAt) && kind === "send-message") {
+                return { id, conversationId, queuedAt, kind };
+            }
+        }
+    }
+    throw new TypeError("Invalid offline metadata");
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(databaseName, schemaVersion);
+        let blocked = false;
+        request.onblocked = () => {
+            blocked = true;
+            reject(new Error("Offline database upgrade is blocked"));
+        };
+        request.onerror = () => reject(request.error);
+        request.onupgradeneeded = event => {
+            if (blocked) {
+                request.transaction?.abort();
+                return;
+            }
+            if (event.oldVersion < 1) {
+                for (const store of stores) {
+                    const table = request.result.createObjectStore(store, { keyPath: ["accountId", "transitionId", "id"] });
+                    table.createIndex("account", "accountId");
+                    table.createIndex("partition", ["accountId", "transitionId"]);
+                }
+            }
+        };
+        request.onsuccess = () => {
+            const database = request.result;
+            database.onversionchange = () => database.close();
+            if (blocked) database.close();
+            else resolve(database);
+        };
+    });
+}
+
+function transactionDone(transaction: IDBTransaction) {
+    return new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error ?? new Error("Offline transaction aborted"));
+    });
+}
+
+function offlinePartition(scope: SessionScope): OfflinePartition | null {
+    if (!isCurrentSession(scope) || (typeof document !== "undefined" && document.visibilityState === "hidden")) return null;
+    const transitionId = sessionStore.getState().verifiedTransition;
+    try {
+        return uuid(transitionId) && eligible()?.id === transitionId
+            ? { accountId: scope.accountId, transitionId } : null;
+    } catch { return null; }
+}
+
+async function runOfflineTransaction<T>(scope: SessionScope, tables: Store[], mode: IDBTransactionMode,
+    queue: (transaction: IDBTransaction, owner: OfflinePartition) => () => T): Promise<StorageResult<T>> {
+    const owner = offlinePartition(scope);
+    if (!owner) return sessionChanged;
+    const owns = () => offlinePartition(scope)?.transitionId === owner.transitionId;
+    let database: IDBDatabase | undefined;
+    let transaction: IDBTransaction | undefined;
+    let done: Promise<void> | undefined;
+    const abort = () => {
+        try { transaction?.abort(); } catch { /* The transaction has already settled. */ }
+    };
+    try {
+        database = await openDatabase();
+        if (!owns()) return sessionChanged;
+        transaction = database.transaction(tables, mode);
+        done = transactionDone(transaction);
+        scope.signal.addEventListener("abort", abort, { once: true });
+        const result = queue(transaction, owner);
+        await done;
+        return owns() ? { ok: true, value: result() } : sessionChanged;
+    } catch {
+        abort();
+        await done?.catch(() => {});
+        return owns() ? storageFailed : sessionChanged;
+    } finally {
+        scope.signal.removeEventListener("abort", abort);
+        database?.close();
+    }
+}
+
+export function initializeOfflineStorage(scope: SessionScope) {
+    return runOfflineTransaction(scope, [...stores], "readwrite", (transaction, owner) => {
+        for (const name of stores) {
+            const table = transaction.objectStore(name);
+            const request = table.index("account").openKeyCursor(owner.accountId);
+            request.onsuccess = () => {
+                if (offlinePartition(scope)?.transitionId !== owner.transitionId) {
+                    transaction.abort();
+                    return;
+                }
+                const cursor = request.result;
+                if (cursor) {
+                    const [, transitionId] = cursor.primaryKey as string[];
+                    if (transitionId !== owner.transitionId) table.delete(cursor.primaryKey);
+                    cursor.continue();
+                }
+            };
+        }
+        return () => undefined;
+    });
+}
+
+export function readOfflineMetadata<S extends Store>(scope: SessionScope, store: S, id: string) {
+    return runOfflineTransaction<Rows[S] | undefined>(scope, [store], "readonly", (transaction, owner) => {
+        if (!validId(store, id)) throw new TypeError("Invalid offline record ID");
+        const request = transaction.objectStore(store).get([owner.accountId, owner.transitionId, id]);
+        return () => request.result === undefined ? undefined
+            : recordForStorage({ store, put: request.result } as Extract<Mutation, { put: unknown }>) as Rows[S];
+    });
+}
+
+export function writeOfflineMetadata(scope: SessionScope, mutations: readonly Mutation[]) {
+    const tables = [...new Set(mutations.map(mutation => mutation.store))];
+    return runOfflineTransaction(scope, tables.length ? tables : [...stores], "readwrite", (transaction, owner) => {
+        for (const mutation of mutations) {
+            const table = transaction.objectStore(mutation.store);
+            if ("put" in mutation) table.put({ ...recordForStorage(mutation), ...owner });
+            else {
+                if (!validId(mutation.store, mutation.delete)) throw new TypeError("Invalid offline record ID");
+                table.delete([owner.accountId, owner.transitionId, mutation.delete]);
+            }
+        }
+        return () => undefined;
+    });
+}
+
+// This capability is cleanup-only and can run after the owning session has been locked.
+export async function clearOfflinePartition({ accountId, transitionId }: OfflinePartition): Promise<StorageResult<void>> {
+    let database: IDBDatabase | undefined;
+    let transaction: IDBTransaction | undefined;
+    let done: Promise<void> | undefined;
+    try {
+        if (!mongoId(accountId) || !uuid(transitionId)) return storageFailed;
+        database = await openDatabase();
+        transaction = database.transaction([...stores], "readwrite");
+        done = transactionDone(transaction);
+        for (const name of stores) {
+            const store = transaction.objectStore(name);
+            const request = store.index("partition").openKeyCursor([accountId, transitionId]);
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (cursor) {
+                    store.delete(cursor.primaryKey);
+                    cursor.continue();
+                }
+            };
+        }
+        await done;
+        return { ok: true, value: undefined };
+    } catch {
+        try { transaction?.abort(); } catch { /* The transaction has already settled. */ }
+        await done?.catch(() => {});
+        return storageFailed;
+    } finally {
+        database?.close();
+    }
+}

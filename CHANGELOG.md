@@ -7,6 +7,7 @@ in this file.
 
 ### Added
 - Add sender-scoped message idempotency with atomic MongoDB message and summary writes.
+- Add a versioned IndexedDB foundation for session-owned conversation, message and outbox metadata.
 - Track HTTP and socket reachability independently with a public, no-store health probe and session-owned socket reconnect backoff.
 - Project documentation for coding agents.
 - AGENTS.md with development guidelines.

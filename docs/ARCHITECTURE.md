@@ -38,6 +38,12 @@ Shared concerns include:
 4. REST and Socket.IO both use `createMessage`. A keyed send atomically commits the encrypted message and conversation summary. Socket delivery is emitted after commit with viewer-specific reply projection. The REST path keeps its HTTP response semantics and returns 201 for creation or 200 for an identical retry.
 5. The initiating socket receives a sender-only `message_confirmed` on a successful duplicate. A canonical message ID, sender's `clientMessageId`, and legacy `tempId` support optimistic reconciliation. A duplicate confirmation can settle a matching pending row. A fresh authorized history page can also confirm an uncertain send. The client does not replay dispatched messages or process an outbox.
 
+### IndexedDB foundation
+
+`client/lib/offline-storage.ts` opens the database on demand. Its typed API initializes the schema, reads metadata by key, and commits batches of puts and deletes across stores. A batch resolves after commit. Browser denial, blocked upgrades, newer schemas, quota failures and transaction aborts return a storage failure without changing online authentication. No chat screen, history fetch or send handler writes to IndexedDB.
+
+The browser session coordinator remains the authority. Each operation requires the current verified account, issuance, document generation, signal and durable transition eligibility. IndexedDB records use the account and the opaque local transition UUID as a partition key. Session termination aborts in-flight operations and a second ownership check discards stale results. Once a logout, account deletion or a credential replacement retires the current transition, the coordinator requests cleanup of that partition. A delayed cleanup targets only that transition. Initialization also removes older partitions for the verified account. Local durable denial is independent of the cleanup result.
+
 ## Frontend API errors
 
 The shared Axios client unwraps successful responses to `response.data` and normalizes failures to `ApiError`. Its fields are `message`, `kind`, optional `status` and `backendCode`, optional `retryAfterMs`, and `transient`. Use `isApiError` to narrow an unknown catch value and `getApiErrorMessage` when writing user-facing string state. Rethrow the same error when the caller needs its metadata.

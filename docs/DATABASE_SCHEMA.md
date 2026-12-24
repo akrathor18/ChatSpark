@@ -145,6 +145,21 @@ The optional real MongoDB fixture starts its own single-node replica set on a te
 
 The empty-collection rollout fixture passed on local MongoDB 8.2. The legacy-populated index build terminated the local Windows `mongod` with exception `0xC000001D`. Verify the populated build on a supported disposable replica set representative of the target before production provisioning. See [MongoDB's populated index build documentation](https://www.mongodb.com/docs/v8.0/core/index-creation/).
 
+### Browser metadata schema
+
+Database `chatspark-offline`, version 1. All stores use `[accountId, transitionId, id]` as the primary key and have an account index and an `[accountId, transitionId]` partition index. `transitionId` is the browser-generated eligibility reference. The auth issuance and credentials never enter the database.
+
+| Store | Record fields in addition to the partition |
+| --- | --- |
+| `conversations` | MongoDB conversation ID and update timestamp |
+| `messages` | MongoDB message ID, conversation ID and creation timestamp |
+| `outbox` | UUID operation ID, conversation ID, queue timestamp and reserved `send-message` kind |
+
+The native version-change transaction installs the stores atomically on first open. Version 1 only accepts the bounded metadata fields listed above. There is no text, participant-profile data, upload payload or executable operation in these rows. See the [local storage policy](DECISIONS.md#local-browser-storage-and-offline-authorization-policy).
+- Unsend clears encrypted content fields and sets `isUnsent`.
+- Editing is restricted in the service to the original sender and a 15-minute window.
+- Conversation membership is checked before a socket joins a conversation room.
+
 ## Before schema changes
 
 1. Search all reads/writes/populates for the field being changed.

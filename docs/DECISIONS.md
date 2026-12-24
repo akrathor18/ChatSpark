@@ -80,7 +80,7 @@ Only the initiator contacts the logout or deletion endpoint. A separate denial c
 
 Web Locks release on context destruction. OAuth crosses navigation using a pending durable operation, a tab-local return reference and a 15-minute HttpOnly provider/state/transition binding signed with the NextAuth secret. NextAuth verifies state and PKCE. A returning document must independently verify the credential. A crash, abandoned provider flow or timeout requires explicit recovery. Browser cookie writes already in flight can still arrive out of order. The browser may lose its newer cookie or have to sign in again.
 
-Any future private persistence must observe this termination before opening account storage, processing queues or writing data. It will need transactional generation fencing and durable interrupted-cleanup handling. Aborting an HTTP request or rejecting a stale callback cannot undo a committed server mutation or IndexedDB transaction.
+The IndexedDB metadata foundation observes the same document generation and durable eligibility. In-flight operations abort when that generation ends, stale callbacks cannot deliver results, and already committed rows remain in their retired partition until cleanup. Private-content persistence will require durable interrupted-cleanup handling before activation.
 
 ### Presence and read-receipt privacy reciprocity
 
@@ -104,7 +104,7 @@ Conversation REST presence now requires explicit opt-in on both sides using the 
 4. **Socket event constants:** `server/src/socket/events.ts` is empty in this snapshot; event strings are inline in handler and client files.
 5. **Socket endpoint:** `client/lib/socket.ts` uses `NEXT_PUBLIC_SOCKET_URL` with a localhost development fallback.
 6. **Test scripts:** Neither package manifest declares a test script.
-7. **Offline support:** No IndexedDB, offline queue, service worker, or offline synchronization implementation is present in this supplied snapshot. Offline support must be designed and implemented as new functionality.
+7. **Offline support:** The IndexedDB schema and message idempotency support later offline work. The application does not cache conversations, deliver an outbox, synchronize automatically or register a service worker.
 8. **README roadmap:** File/image sharing, group administration, message search, push notifications, and E2E encryption appear in the roadmap; they must not be treated as shipped features based only on README text.
 
 ## Change policy
@@ -132,3 +132,16 @@ Full document serialization disclosed private deletion metadata for other viewer
 The server treats the first authorized keyed submission as canonical. A retry must supply the original conversation, content and reply target. The server stores a domain-scoped HMAC of the original content so an edit changes the returned canonical body without changing the original submission comparison. The HMAC uses the existing configured message encryption key, stays internal and is removed on unsend. A future key rotation must preserve verification for existing active fingerprints. Per-user deletion, conversation deletion for the requester, or withdrawal prevents a retry from returning the stored message. A hard-deleted row no longer reserves its UUID. Retries against its deleted conversation fail authorization.
 
 The partial unique index arbitrates duplicate inserts, and a transaction makes the keyed message and conversation summary visible together. Delivery happens after commit. Socket emission is best effort, so a process may miss a broadcast after committing. Recovery can fetch the canonical state, and an explicit retry can confirm the original operation. Neither the server nor browser republishes a keyed duplicate. A durable notification or delivery job is outside this phase.
+
+### IndexedDB library decision
+
+- [idb](https://github.com/jakearchibald/idb) provides typed schemas, promise-based requests, upgrades and transaction completion while keeping IndexedDB's storage model.
+- [Dexie](https://dexie.org/docs/Dexie/Dexie) adds declarative migrations, table and collection queries, and transaction conveniences suited to a broader caching layer.
+- Phase 4 uses native IndexedDB. Three stores, point reads, metadata batches and partition cleanup fit a small wrapper with no dependency or lockfile change. The wrapper binds every access to the verified session and exposes neither raw databases nor raw transactions.
+
+### Local browser storage and offline authorization policy
+
+- Version 1 permits only the listed identifiers, timestamps and reserved operation kind. Message bodies, quotes, drafts, attachments, user profiles and credentials must stay outside IndexedDB. There is no plaintext message retention in this phase.
+- Access to metadata requires a visible, verified document generation and a durable eligible transition for the same account. A retained browser database confers no offline authorization after a reload, logout or account replacement.
+- Cleanup retires the exact partition on observed sign-out, deletion, or replacement. Cleanup can fail if storage is blocked or the browser exits. Ineligible partitions stay inaccessible to app reads. The next initialization for the same account removes older partitions. Browser clearing or eviction can remove any local data at any time.
+- Before enabling private caching, use explicit opt-in and approve a bounded retention policy. The proposed maximum is seven days from the last authorized server observation, with earlier removal after observed withdrawal, deletion, access loss, sign-out or account replacement. Private cache access must require a current session verified online in the same visible document. Denied, expired or unverified sessions and uncertain conversation authorization keep cached content concealed. The design must handle interrupted purge, storage quotas and authorization changes before enabling writes. Origin-scoped browser storage is accessible to the browser profile and same-origin code. Server-side encryption at rest provides no protection for a browser copy.
