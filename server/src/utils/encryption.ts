@@ -25,6 +25,13 @@ export interface EncryptedPayload {
   authTag: string;
 }
 
+export function messageSubmissionFingerprint(content: string) {
+  return crypto.createHmac("sha256", getKey())
+    .update("ChatSpark message submission v1\0")
+    .update(content, "utf16le")
+    .digest("hex");
+}
+
 /**
  * Encrypts a UTF-8 plaintext string with AES-256-GCM.
  * A fresh 96-bit IV is generated for every call.

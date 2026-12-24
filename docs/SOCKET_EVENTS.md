@@ -24,9 +24,11 @@ A socket belongs to a single client session generation. Its authentication ticke
 | `online_users` | Server → Client | Array of user IDs; empty when caller's online-status privacy setting is off. |
 | `join_conversation` | Client → Server | Conversation ID string. Server validates the ID and checks membership in the existing conversation before joining. |
 | `join_conversation_failed` | Server → Client | { conversationId, error }, with the same Unauthorized error for malformed, missing, or inaccessible conversations. |
-| `send_message` | Client → Server | { conversationId, content, tempId, replyTo? }. Server uses the authenticated sender, checks current membership and blocking, and validates same-conversation replies before saving. |
-| `receive_message` | Server → Client | Decrypted message including tempId where supplied. Eligible joined sockets and other members' registered sockets receive one event each. |
-| `message_failed` | Server → Client | { tempId, error } when a message cannot be authorized, validated, or saved. |
+| `set_active_conversation` | Client → Server | Replaces the active room after registration and authorization. Acknowledges the current intent and send policy. |
+| `send_message` | Client → Server | `{ conversationId, content, clientMessageId?, tempId?, replyTo? }`. The UUID identifies one logical submission for the authenticated sender. New clients send it on every message. |
+| `receive_message` | Server → Client | One live delivery per eligible socket after creation. Keyed messages carry the UUID only for the sender's account and the temporary ID only to the initiating socket. |
+| `message_confirmed` | Server → Client | An authorized identical retry receives the current canonical DTO and supplied temporary ID only on the requesting socket. This confirmation does not cause recipient delivery, unread increments, notifications or chat restoration. |
+| `message_failed` | Server → Client | `{ tempId, error, code? }` for validation, authorization or write failure. `MESSAGE_ID_CONFLICT` identifies a conflicting UUID reuse. A generic failure can leave delivery uncertain. |
 | `message_blocked` | Server → Client | `{ conversationId, tempId }` when block status prevents sending. |
 | `unsend_message` | Client → Server | { conversationId, messageId }. Requires current membership and sender ownership. The supplied conversation ID must match the stored message parent. |
 | `unsend_failed` | Server → Client | `{ messageId, error }` on ownership/processing failure. |
@@ -45,7 +47,7 @@ A socket belongs to a single client session generation. Its authentication ticke
 The client hook listens for:
 
 - `connect`, `disconnect`
-- `receive_message`, `message_failed`, `message_blocked`
+- `receive_message`, `message_confirmed`, `message_failed`, `message_blocked`
 - `messages_read`, `message_unsent`, `message_edited`
 - `user_online`, `user_offline`, `online_users`
 - `typing`, `stop_typing`
@@ -76,11 +78,11 @@ When a cooperating tab observes local termination it disposes its own socket. No
 
 A namespace attempt has a ten-second deadline after ticket issuance. The server exposes coarse handshake codes `TICKET_REJECTED` and `TEMPORARILY_UNAVAILABLE`. HTTP session verification remains authoritative. Three consecutive ticket rejections stop automatic attempts for the owner. Transport upgrades keep the same namespace connection and consume no additional ticket.
 
-The client emits personal registration and a presence request on each connection. A basic emit of the current selection preserves live routing while acknowledgments and active-room replacement are pending Phase 2D.3. Send, unsend, read, join, registration and presence events are guarded and never replayed from the namespace buffer. Typing and stop-typing use volatile delivery. A pending send without confirmation is marked delivery unknown at disconnect or after 15 seconds.
+On each connection the client waits for acknowledged personal registration, establishes a presence snapshot and uses `set_active_conversation` to replace the active conversation room. The selection accepts `{ conversationId: string | null }` and acknowledges `{ ok: true, conversationId, canSend }` for the current intent. The client then refreshes authorized chat state before enabling delivery. Send, unsend, read, selection, registration and presence events are guarded and never replayed from the namespace buffer. Typing and stop-typing use volatile delivery. A pending send without confirmation is marked delivery unknown at disconnect or after 15 seconds.
 
 ### Viewer-specific message payloads
 
-For `receive_message` and `message_edited`, trusted socket account IDs determine parent and reply visibility. The handler groups permitted socket IDs by reply visibility and serializes at most two variants. The originating eligible socket can receive its confirmation after switching rooms, using the canonical ID and the original string tempId. Multiple sockets are deduplicated by socket ID. Socket send rereads the parent and current members around batched reply population. Database reads, recipient resolution and packet emission are separate operations. Deletion or revocation after a visibility read can race with delivery, and a packet already sent cannot be withdrawn. Delete for me emits no peer notification.
+For `receive_message` and `message_edited`, trusted socket account IDs determine parent and reply visibility. The handler groups eligible sockets by reply visibility and whether each socket may see sender-only identifiers. The initiating eligible socket can receive confirmation after switching rooms. Multiple sockets are deduplicated by socket ID. A duplicate confirmation requires a live authenticated socket, a current account, membership, current block policy and visible parent message. Reply previews are filtered independently. Socket sends reread current message and membership data for new deliveries. Database reads and packet emission remain separate. Deletion or revocation after the last visibility read can race with a packet already in flight. Delete for me emits no peer notification.
 
 ### Confirmed withdrawal on the client
 

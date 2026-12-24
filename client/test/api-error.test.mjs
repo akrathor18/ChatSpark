@@ -40,6 +40,7 @@ const { useConversationStore } = await import("../features/chat/store/useConvers
 const { useMessageStore } = await import("../features/chat/store/useMessageStore.ts");
 const { useProfileStore } = await import("../features/profile/store/useProfileStore.ts");
 const { sendMessage } = await import("../features/chat/services/message.service.ts");
+const { createMessageSubmission } = await import("../features/chat/utils/messageSubmission.ts");
 const { captureSession, sessionStore, terminateSession } =
     await import("../lib/session.ts");
 const accountId = "123456789012345678901234";
@@ -638,6 +639,52 @@ test("cursor pagination merges current live state, observations and optimistic c
     await getHistory().fetchOlderMessages("A");
     assert.equal(getHistory().history.A.nextCursor, null);
     assert.equal(getHistory().history.A.hasMore, false);
+});
+
+test("REST send accepts the same submission ID across explicit retries", async () => {
+    const requests = [];
+    api.defaults.adapter = async config => {
+        requests.push(JSON.parse(config.data));
+        return { data: {}, status: 200, statusText: "", headers: {}, config };
+    };
+    const first = createMessageSubmission("A", "message", historyId(50));
+    await sendMessage(first.conversationId, first.content, first);
+    await sendMessage(first.conversationId, first.content, first);
+    await sendMessage("A", "message");
+    assert.match(first.clientMessageId, /^[a-f0-9-]{14}4[a-f0-9-]{21}$/);
+    assert.deepEqual(requests.slice(0, 2), [first, first]);
+    assert.notEqual(requests[2].clientMessageId, first.clientMessageId);
+});
+
+test("private duplicate confirmations reconcile a pending row while preserving newer canonical state", () => {
+    const key = crypto.randomUUID();
+    const pending = { conversationId: "A", senderId: accountId, clientMessageId: key, tempId: "stable-render-key",
+        status: "unknown", content: "original" };
+    const canonical = historyRow(31, { senderId: accountId, clientMessageId: key, content: "original", status: "sent" });
+    assert.equal(getHistory().addMessage(canonical, true), false);
+    getHistory().addMessage(pending);
+    assert.equal(getHistory().addMessage({ ...canonical, senderId: "peer" }, true), false);
+    getHistory().addMessage({ ...canonical, clientMessageId: undefined, content: "edited", status: "read" });
+    assert.equal(getHistory().addMessage(canonical, true), true);
+    assert.equal(getHistory().addMessage(canonical, true), false);
+    assert.deepEqual(getHistory().messages.A, [{ ...canonical,
+        content: "edited", status: "read", tempId: pending.tempId }]);
+    getHistory().markAsUnsent("A", canonical._id);
+    assert.equal(getHistory().addMessage(canonical, true), false);
+    assert.equal(getHistory().messages.A[0].content, "");
+});
+
+test("history recovers a dispatched send by its client message ID without replay", async t => {
+    selectHistory("A");
+    const key = crypto.randomUUID();
+    const row = historyRow(31, { senderId: accountId, clientMessageId: key, content: "canonical", status: "sent" });
+    const http = mockHistoryAdapter(t, async config => historyResponse(historyPage([row]), config));
+    getHistory().addMessage({ conversationId: "A", senderId: accountId, clientMessageId: key,
+        tempId: "retained-key", status: "unknown", content: "uncertain" });
+    await getHistory().fetchMessages("A");
+    assert.deepEqual(getHistory().messages.A, [{ ...row, tempId: "retained-key" }]);
+    assert.equal(http.mock.callCount(), 1);
+    assert.equal(http.mock.calls[0].arguments[0].method, "get");
 });
 
 test("older-page errors retry the same cursor and definitive access errors clear only its history", async t => {

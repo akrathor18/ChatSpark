@@ -126,3 +126,9 @@ Keep the legacy timestamp path during migration. Deterministic traversal runs ag
 ### Message visibility at serialization
 
 Full document serialization disclosed private deletion metadata for other viewers. Nested population also returned hidden preview content and could return a stored encryption envelope through message info. Explicit parent, sender and reply field allowlists apply at browser boundaries. A stored conversation preview can outlive an edit, unsend or private deletion, so summary reads resolve the canonical last-message ID and conversation together. Missing or invisible canonical records yield null, including legacy rows without a canonical ID. No migration is needed.
+
+### Idempotent message submission
+
+The server treats the first authorized keyed submission as canonical. A retry must supply the original conversation, content and reply target. The server stores a domain-scoped HMAC of the original content so an edit changes the returned canonical body without changing the original submission comparison. The HMAC uses the existing configured message encryption key, stays internal and is removed on unsend. A future key rotation must preserve verification for existing active fingerprints. Per-user deletion, conversation deletion for the requester, or withdrawal prevents a retry from returning the stored message. A hard-deleted row no longer reserves its UUID. Retries against its deleted conversation fail authorization.
+
+The partial unique index arbitrates duplicate inserts, and a transaction makes the keyed message and conversation summary visible together. Delivery happens after commit. Socket emission is best effort, so a process may miss a broadcast after committing. Recovery can fetch the canonical state, and an explicit retry can confirm the original operation. Neither the server nor browser republishes a keyed duplicate. A durable notification or delivery job is outside this phase.

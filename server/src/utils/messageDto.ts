@@ -40,8 +40,11 @@ export function visibleReply(message: IMessage, viewer: string) {
 export function messageDto(message: IMessage, viewer: string) {
   if (message.deletedFor.some(id => String(id) === viewer)) throw new AppError("Message not found", 404);
   const target = visibleReply(message, viewer);
+  const sender = publicSender(message.senderId);
+  const senderId = sender instanceof Types.ObjectId ? sender : sender?._id;
   return {
-    _id: message._id, conversationId: message.conversationId, senderId: publicSender(message.senderId),
+    _id: message._id, conversationId: message.conversationId, senderId: sender,
+    ...(message.clientMessageId && String(senderId) === viewer && { clientMessageId: message.clientMessageId }),
     content: messageText(message), status: message.status, isEdited: message.isEdited,
     editedAt: message.editedAt, isUnsent: message.isUnsent,
     createdAt: message.createdAt, updatedAt: message.updatedAt,

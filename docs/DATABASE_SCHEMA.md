@@ -70,6 +70,8 @@ No compound unique index is declared in this schema file. Do not assume one exis
 | Field | Type / behavior | Notes |
 |---|---|---|
 | `conversationId` | ObjectId referencing Conversation, required, indexed | Parent conversation |
+| `clientMessageId` | Optional lowercase UUID v4 | Stable sender-scoped operation ID |
+| `submissionFingerprint` | Optional internal HMAC string, excluded from ordinary selection | Compares original submitted content after edits and is cleared on withdrawal |
 | `senderId` | ObjectId referencing User, required | Sender |
 | `content` | Required encrypted subdocument | `cipherText`, `iv`, `authTag`, optional/defaulted `keyVersion` |
 | `status` | `sent \| delivered \| read`, default `sent` | Delivery/read status |
@@ -101,6 +103,8 @@ The encrypted content subdocument has `_id: false`.
 
 ### Message history index provisioning
 
+The history index is independent of the required send idempotency index described below.
+
 Message history sorts by `createdAt: -1, _id: -1` within a conversation. Preserve the existing `conversationId` and standard `_id` indexes. The recommended supporting index is `{ conversationId: 1, createdAt: -1, _id: -1 }`. It is provisioned explicitly and is absent from automatic schema index creation.
 
 Use an isolated, disposable MongoDB server and a dedicated fixture database. Verify the connected host and fixture database name before running any write. Seed several conversations with dense timestamp ties and a mix of deleted-for-me rows. Compare unhinted first-page and compound-boundary queries before and after this fixture-only index build.
@@ -116,9 +120,30 @@ fixture.messages.getIndexes()
 ```
 
 For the first page and boundary cases, run `.find(filter).sort({ createdAt: -1, _id: -1 }).limit(pageSize + 1).explain("executionStats")`. Record winning stages, blocking sort behavior, `totalKeysExamined`, `totalDocsExamined`, and `nReturned`. Compare fixtures with and without excluded rows for the viewer. The visibility filter can require document fetches beyond the returned page size. The compound index adds storage and write cost. Production provisioning requires separate authorization.
-- Unsend clears encrypted content fields and sets `isUnsent`.
-- Editing is restricted in the service to the original sender and a 15-minute window.
-- Conversation membership is checked before a socket joins a conversation room.
+
+### Message idempotency index rollout
+
+Keyed sends require a transaction-capable MongoDB replica set or a compatible sharded deployment. The `messages` collection must support this unique index. On a sharded collection, confirm the index satisfies MongoDB's shard-key prefix requirements. The Mongoose declaration skips automatic creation of this index. The send service checks the index definition and hints it on keyed lookups. Keyed sends fail closed when the index is missing or incompatible.
+
+On an isolated disposable database, verify the target host and database and check that no two string keys share a sender. Explicitly create and inspect the following index. Legacy rows with absent keys need no backfill. Keep the index in place while any running server accepts keyed traffic. Provision and verify it on each target before rolling out the new servers and then the new clients. Coordinate production provisioning separately.
+
+```js
+db.messages.createIndex(
+  { senderId: 1, clientMessageId: 1 },
+  {
+    name: "unique_message_sender_client_id",
+    unique: true,
+    partialFilterExpression: { clientMessageId: { $type: "string" } },
+  },
+)
+db.messages.getIndexes()
+```
+
+For keyed sends, the message, latest-message pointer, encrypted conversation preview and chat restoration update share a MongoDB transaction with majority write concern. Any pre-commit summary failure rolls back the inserted message. When a concurrent insert loses the unique-index race, the service reauthorizes and reads the winning row. An ambiguous response can be retried explicitly with the same UUID and original payload. Repeats do not update the summary or restore a conversation again. Unkeyed older clients retain their compatibility path and do not get the transaction or idempotency guarantees.
+
+The optional real MongoDB fixture starts its own single-node replica set on a temporary loopback port and uses a dedicated temporary data directory. From `server/`, run `npm run build`, set `CHATSPARK_TEST_MONGOD` to an installed local `mongod` executable, then run `node test/message-idempotency.integration.mjs`. It exercises explicit index provisioning, concurrent keyed sends, conflicts, legacy inserts after provisioning, and rollback of a forced summary failure. Set `CHATSPARK_TEST_MONGO_PREFILL=1` to repeat the test with legacy rows present before the index build.
+
+The empty-collection rollout fixture passed on local MongoDB 8.2. The legacy-populated index build terminated the local Windows `mongod` with exception `0xC000001D`. Verify the populated build on a supported disposable replica set representative of the target before production provisioning. See [MongoDB's populated index build documentation](https://www.mongodb.com/docs/v8.0/core/index-creation/).
 
 ## Before schema changes
 

@@ -14,6 +14,8 @@ interface IEncryptedContent {
 export interface IMessage extends Document {
     conversationId: Types.ObjectId;
     senderId: Types.ObjectId;
+    clientMessageId?: string;
+    submissionFingerprint?: string;
 
     content: IEncryptedContent;
 
@@ -75,6 +77,9 @@ const messageSchema = new Schema<IMessage>(
             required: true,
         },
 
+        clientMessageId: { type: String },
+        submissionFingerprint: { type: String, select: false },
+
         content: {
             type: encryptedContentSchema,
             required: true,
@@ -118,6 +123,20 @@ const messageSchema = new Schema<IMessage>(
         timestamps: true,
     }
 );
+
+export const messageSubmissionIndex = {
+    name: "unique_message_sender_client_id",
+    key: { senderId: 1, clientMessageId: 1 } as const,
+    partialFilterExpression: { clientMessageId: { $type: "string" } },
+};
+
+const explicitSubmissionIndexOptions = {
+    name: messageSubmissionIndex.name,
+    partialFilterExpression: messageSubmissionIndex.partialFilterExpression,
+    unique: true,
+    _autoIndex: false, // Roll out this index explicitly before accepting keyed sends.
+};
+messageSchema.index(messageSubmissionIndex.key, explicitSubmissionIndexOptions);
 
 export const Message =
     mongoose.model<IMessage>(

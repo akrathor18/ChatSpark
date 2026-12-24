@@ -9,9 +9,10 @@ import { requestSocketTicket } from "./socket-authentication";
 import { captureSession, isCurrentSession, setSocketDisposer, type SessionScope } from "./session";
 import { createChatRecovery, type RoomResult } from "../features/chat/services/chatRecovery";
 import { useConversationStore } from "../features/chat/store/useConversationStore";
+import type { MessageSubmission } from "../features/chat/utils/messageSubmission";
 
 type EventPayloads = {
-    send_message: { conversationId: string; content: string; tempId: string; replyTo?: string };
+    send_message: MessageSubmission & { tempId: string };
     unsend_message: { conversationId: string; messageId: string };
     mark_read: { conversationId: string };
     typing: { conversationId: string };

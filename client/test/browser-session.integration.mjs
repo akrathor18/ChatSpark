@@ -449,9 +449,11 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await setDraft("optimistic fixture text");
         await page(`document.querySelector(${JSON.stringify(draft)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); true`);
         await until(() => Boolean(sent), 150, "Optimistic message dispatch");
+        assert.match(sent.clientMessageId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
         await until(() => page('document.querySelector("[data-message-id^=optimistic_]")?.innerText.includes("optimistic fixture text")'), 150, "Optimistic row");
         await page('window.optimisticNode = document.querySelector("[data-message-id^=optimistic_]"); true');
-        const confirmed = { ...row(104), senderId: accountId, content: sent.content, tempId: sent.tempId, createdAt: new Date().toISOString() };
+        const confirmed = { ...row(104), senderId: accountId, content: sent.content, tempId: sent.tempId,
+            clientMessageId: sent.clientMessageId, createdAt: new Date().toISOString() };
         socket.emit("receive_message", confirmed);
         await until(() => page(`Boolean(document.querySelector('[data-message-id="${confirmed._id}"]'))`), 150, "Canonical optimistic confirmation");
         assert.equal(await page(`document.querySelector('[data-message-id="${confirmed._id}"]') === optimisticNode`), true);

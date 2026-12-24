@@ -9,7 +9,7 @@ import { io } from "../index.js";
 
 function respondWithMessageError(res: Response, error: unknown, fallback: string) {
   if (error instanceof AppError) {
-    return res.status(error.statusCode).json({ message: error.message });
+    return res.status(error.statusCode).json({ message: error.message, ...(error.code && { code: error.code }) });
   }
   return res.status(500).json({ message: fallback });
 }
@@ -17,16 +17,19 @@ function respondWithMessageError(res: Response, error: unknown, fallback: string
 export const sendMessage = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user.id;
-    const { conversationId, content, replyTo } = req.body;
+    const { conversationId, content, replyTo, clientMessageId } = req.body ?? {};
 
-    const { message, restoredChat } = await messageService.createMessage({
+    const { message, restoredChat, duplicate } = await messageService.createMessage({
       conversationId,
       senderId: userId,
       content,
       replyTo,
+      clientMessageId,
     });
 
-    res.status(201).json({ message: await messageService.serializeForViewer(message, userId), restoredChat });
+    res.status(duplicate ? 200 : 201).json({
+      message: await messageService.serializeForViewer(message, userId), restoredChat,
+    });
 
   } catch (error) {
     respondWithMessageError(res, error, "Failed to send message");

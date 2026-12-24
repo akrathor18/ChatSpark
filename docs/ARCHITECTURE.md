@@ -34,11 +34,9 @@ Shared concerns include:
 
 1. `useChatSocket` obtains the socket owned by the current session generation through `getSocket()`.
 2. On socket connect, it emits `register_user` and `get_online_users`.
-3. When sending, the hook creates an optimistic message in the message store with a temporary ID and emits `send_message` with conversation ID, content, `tempId`, and optional reply target.
-4. The server persists the message through `createMessage`, fetches/populates reply data, decrypts the content for delivery, and emits `receive_message` to the conversation room and member user rooms.
-5. The client receives `receive_message` and updates message and conversation stores. The temporary ID is used for optimistic reconciliation.
-
-The exact UI/store behavior should be rechecked in `client/features/chat/hooks/useChatSocket.ts` and the two chat stores before changing this flow.
+3. Each outgoing operation gets a UUID `clientMessageId`. The chat hook retains it for retries of a draft that the socket rejected before dispatch. The REST helper accepts an existing submission ID for an explicit retry.
+4. REST and Socket.IO both use `createMessage`. A keyed send atomically commits the encrypted message and conversation summary. Socket delivery is emitted after commit with viewer-specific reply projection. The REST path keeps its HTTP response semantics and returns 201 for creation or 200 for an identical retry.
+5. The initiating socket receives a sender-only `message_confirmed` on a successful duplicate. A canonical message ID, sender's `clientMessageId`, and legacy `tempId` support optimistic reconciliation. A duplicate confirmation can settle a matching pending row. A fresh authorized history page can also confirm an uncertain send. The client does not replay dispatched messages or process an outbox.
 
 ## Frontend API errors
 
@@ -108,7 +106,7 @@ REST message and conversation mutations and socket chat events verify current co
 - MongoDB documents are defined with Mongoose.
 - `message.service.ts` encrypts message text using `server/src/utils/encryption.ts` before storing it.
 - The same service decrypts message content before returning it to the client.
-- Socket handlers decrypt persisted message content before emitting it.
+- Viewer-specific serializers decrypt persisted message content before HTTP or socket delivery.
 - Conversation `lastMessage` previews are stored as JSON-encoded encrypted payloads by `encryptToJson`.
 
 Important: the supplied source contains more than one crypto implementation path (`utils/encryption.ts` and `lib/crypto/*`). Inspect call sites and key formats before modifying encryption. Do not assume all crypto files are active or interchangeable.
@@ -138,7 +136,7 @@ Important: the supplied source contains more than one crypto implementation path
 - `GET /api/gateway/health` uses the trusted Render API base, forwards no identity or cookies, and validates the existing database-free health response. Both hops disable caching. The upstream deadline is five seconds and the browser deadline is eight seconds.
 - The current visible session owns one reconnect attempt and one timer. Socket.IO Manager retries are disabled. Retry starts around one second, uses ±25% jitter capped at 30 seconds, and honors longer applicable Retry-After deadlines. Ordinary healthy use generates no periodic probes. A durable eligibility check gates every new attempt.
 - Connectivity is reset when private state is terminated. Hiding a tab keeps the existing lock and teardown behavior. Returning re-verifies identity before obtaining a new ticket. This preserves isolation and can add latency, ticket and database work, presence changes, and gaps in background notifications.
-- Socket connectivity and recovery are independent. Phase 2D.1 leaves recovery pending. Bounded canonical refresh and acknowledged room selection are later increments.
+- Socket connectivity and recovery are independent. Phase 2D.3 waits for acknowledged registration and room selection, then refreshes the conversation list, selected descriptor, history and user policy through current-session requests. Phase 2D.4 gates delivery on the selected conversation's synchronized state and displays retry and delivery-unknown status.
 
 ### Message history pagination
 

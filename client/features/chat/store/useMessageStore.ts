@@ -3,6 +3,7 @@ import { getApiErrorMessage, normalizeApiError } from "@/api/api-error";
 import { create } from "zustand";
 import { useConversationStore } from "./useConversationStore";
 import * as messageService from "@/features/chat/services/message.service";
+import { matchesPendingSubmission } from "../utils/messageSubmission";
 
 interface MessageState {
     messages: Record<string, any[]>;
@@ -15,7 +16,7 @@ interface MessageState {
     invalidateHistories: (selected: string | null) => void;
     forgetHistory: (conversationId: string) => void;
     fetchOlderMessages: (conversationId: string) => Promise<void>;
-    addMessage: (msg: any) => void;
+    addMessage: (msg: any, confirmationOnly?: boolean) => boolean;
     updateMessage: (conversationId: string, messageId: string, updates: any) => void;
     removeMessage: (conversationId: string, messageId: string) => void;
     confirmRemoval: (conversationId: string, messageId: string) => void;
@@ -131,12 +132,15 @@ export const useMessageStore = create<MessageState>((set, get) => {
             set(state => {
                 const current = state.messages[id] ?? [];
                 const canonical = new Map<string, typeof current[number]>();
+                const confirmed = new Map<string, typeof current[number]>();
                 for (const row of page.messages) {
                     const observation = request.observations.get(row._id);
                     if (!observation?.removed && removals.get(row._id) !== id && !canonical.has(row._id)) {
                         const target = row.replyTo?._id ?? row.replyTo?.id;
                         const hiddenReply = target && (request.observations.get(String(target))?.removed || removals.get(String(target)) === id);
                         canonical.set(row._id, redactWithdrawn({ ...row, ...observation?.patch, ...(hiddenReply && { replyTo: null }) }, id, request.observations));
+                        const pending = current.find(message => matchesPendingSubmission(message, row));
+                        if (pending) confirmed.set(row._id, pending);
                     }
                 }
                 let rows: typeof current;
@@ -165,6 +169,13 @@ export const useMessageStore = create<MessageState>((set, get) => {
                         a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 :
                             a._id < b._id ? -1 : a._id > b._id ? 1 : 0);
                     rows.push(...current.filter(row => !row._id && row.tempId));
+                }
+                if (confirmed.size) {
+                    const reconciled = new Set(confirmed.values());
+                    rows = rows.filter(row => !reconciled.has(row)).map(row => {
+                        const pending = confirmed.get(row._id);
+                        return pending ? { ...row, tempId: pending.tempId } : row;
+                    });
                 }
                 return {
                     messages: { ...state.messages, [id]: rows },
@@ -249,7 +260,8 @@ export const useMessageStore = create<MessageState>((set, get) => {
             }));
         },
 
-        addMessage: (msg: any) =>
+        addMessage: (msg: any, confirmationOnly = false) => {
+            let added = false;
             set((state) => {
                 const conversationId = msg.conversationId?.toString();
                 if (!conversationId) return state;
@@ -259,23 +271,21 @@ export const useMessageStore = create<MessageState>((set, get) => {
 
                 msg = redactWithdrawn(msg, conversationId);
 
-                // 1. Check if we have an optimistic message with the same tempId
-                const optimisticIndex = msg.tempId
-                    ? conversationMessages.findIndex((m) => m.tempId === msg.tempId)
-                    : -1;
+                const optimisticIndex = conversationMessages.findIndex(row => matchesPendingSubmission(row, msg));
 
                 if (optimisticIndex !== -1) {
-                    if (msg._id) observe(conversationId, String(msg._id), { added: true });
-                    console.log(`Store: Confirming message [${msg.tempId}] -> [${msg._id}] in ${conversationId}`);
-                    // Replace optimistic message with confirmed one
+                    const existing = conversationMessages.find(row => row._id && String(row._id) === String(msg._id));
+                    observe(conversationId, String(msg._id), { added: true });
                     const updatedMessages = [...conversationMessages];
                     updatedMessages[optimisticIndex] = redactWithdrawn({
                         ...updatedMessages[optimisticIndex],
                         ...msg,
-                        ...conversationMessages.find((row) => row._id && String(row._id) === String(msg._id)),
-                        tempId: msg.tempId,
-                        status: conversationMessages.find(row => row._id === msg._id)?.status === "read" ? "read" : msg.status || "sent"
+                        ...existing,
+                        ...(msg.clientMessageId && { clientMessageId: msg.clientMessageId }),
+                        tempId: updatedMessages[optimisticIndex].tempId,
+                        status: existing?.status ?? msg.status ?? "sent",
                     }, conversationId);
+                    added = true;
                     return {
                         messages: {
                             ...state.messages,
@@ -284,7 +294,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
                     };
                 }
 
-                // 2. Otherwise check for duplicate by _id or id
+                if (confirmationOnly) return state;
                 const newId = msg._id?.toString() || msg.id?.toString();
                 const isDuplicate = newId && conversationMessages.some(
                     (m) => (m._id?.toString() || m.id?.toString()) === newId
@@ -293,14 +303,16 @@ export const useMessageStore = create<MessageState>((set, get) => {
                 if (isDuplicate) return state;
                 if (msg._id) observe(conversationId, String(msg._id), { added: true });
 
-                console.log(`Store: Adding new message to ${conversationId}`);
+                added = true;
                 return {
                     messages: {
                         ...state.messages,
                         [conversationId]: [...conversationMessages, msg]
                     }
                 };
-            }),
+            });
+            return added;
+        },
 
         updateMessage: (conversationIdInput, messageId, updates) =>
             set((state) => {

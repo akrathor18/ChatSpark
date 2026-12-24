@@ -1,5 +1,5 @@
 import { Server, Socket } from "socket.io";
-import { createMessage, unsendMessage } from "../services/message.service.js";
+import { createMessage, serializeForViewer, unsendMessage } from "../services/message.service.js";
 import { getConversationMemberIds, requireConversationAccess, requireObjectId } from "../services/conversationAuthorization.service.js";
 import { isBlockedService } from "../services/block.service.js";
 import { AppError } from "../utils/AppError.js";
@@ -169,6 +169,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
 
   //  Send message
   socket.on("send_message", async (data) => {
+    if (!valid()) return;
     // Throttle: max 5 messages per 3 seconds per socket
     if (sendMessageThrottle.isThrottled(socket.id)) {
       socket.emit("rate_limited", {
@@ -180,18 +181,21 @@ export const registerHandlers = (io: Server, socket: Socket) => {
     }
 
     try {
-      const { content, tempId, replyTo } = data ?? {};
+      const { content, tempId, replyTo, clientMessageId } = data ?? {};
       const senderId = socket.data.userId as string;
-      if (typeof content !== "string" || !content) {
-        throw new AppError("Invalid message content", 400);
-      }
 
-      const { message, restoredChat } = await createMessage({
+      const { message, restoredChat, duplicate } = await createMessage({
         conversationId: data?.conversationId,
         senderId,
         content,
         replyTo,
+        clientMessageId,
       });
+      if (duplicate) {
+        const dto = await serializeForViewer(message, senderId);
+        if (valid()) socket.emit("message_confirmed", { ...dto, ...(typeof tempId === "string" && { tempId }) });
+        return;
+      }
       const conversationId = message.conversationId.toString();
 
       const current = await Message.findById(message._id);
@@ -211,7 +215,8 @@ export const registerHandlers = (io: Server, socket: Socket) => {
         });
         return;
       }
-      socket.emit("message_failed", { tempId: data?.tempId, error: "Failed to save message" });
+      socket.emit("message_failed", { tempId: data?.tempId, error: "Failed to save message",
+        ...(error instanceof AppError && error.code && { code: error.code }) });
     }
   });
 

@@ -1,9 +1,11 @@
 import api from "@/api/axios";
 import { ApiError } from "@/api/api-error";
 import type { SessionScope } from "@/lib/session";
+import { createMessageSubmission, type MessageSubmission } from "../utils/messageSubmission";
 
 export type MessageCursor = { createdAt: string; id: string };
-type HistoryRow = { replyTo?: { _id?: string; id?: string } | null; _id: string; createdAt: string; conversationId: string };
+type HistoryRow = { replyTo?: { _id?: string; id?: string } | null; _id: string; createdAt: string; conversationId: string;
+    senderId?: string | { _id: string }; clientMessageId?: string };
 type HistoryPage = { messages: HistoryRow[]; nextCursor: MessageCursor | null; hasMore: boolean };
 
 const isId = (value: unknown) => typeof value === "string" && value.length === 24 && /^[a-f0-9]{24}$/.test(value);
@@ -41,11 +43,12 @@ export const fetchMessages = async (conversationId: string, options: {
     return { messages, hasMore, nextCursor: nextCursor as MessageCursor | null };
 }
 
-export const sendMessage = async (conversationId: string, content: string) => {
-    return api.post(`/messages`, {
-        "conversationId": conversationId,
-        "content": content
-    });
+export const sendMessage = async (conversationId: string, content: string,
+    options?: Pick<MessageSubmission, "clientMessageId" | "replyTo">) => {
+    const submission = options
+        ? { conversationId, content, replyTo: options.replyTo, clientMessageId: options.clientMessageId }
+        : createMessageSubmission(conversationId, content);
+    return api.post("/messages", submission);
 }
 
 export const unsendMessage = async (messageId: string) => {

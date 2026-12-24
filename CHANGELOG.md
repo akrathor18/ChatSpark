@@ -6,6 +6,7 @@ in this file.
 ## [Unreleased]
 
 ### Added
+- Add sender-scoped message idempotency with atomic MongoDB message and summary writes.
 - Track HTTP and socket reachability independently with a public, no-store health probe and session-owned socket reconnect backoff.
 - Project documentation for coding agents.
 - AGENTS.md with development guidelines.
@@ -14,6 +15,7 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Reconcile pending messages with canonical sender confirmations and history using a stable client message ID.
 - Preserve the visible message position across older-history prepends with measured row spacing and canonical anchor compensation.
 - Prevent skipped messages at equal-timestamp history boundaries and preserve live updates while loading older pages.
 - Prevent Socket.IO from replaying chat events after a disconnect, preserve rejected drafts, and show unconfirmed sends as delivery unknown.

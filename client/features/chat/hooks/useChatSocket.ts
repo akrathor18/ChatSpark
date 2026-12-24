@@ -6,6 +6,7 @@ import { useMessageStore, withdrawalEvictionRevision } from "@/features/chat/sto
 import { useConversationStore } from "@/features/chat/store/useConversationStore";
 import { useProfileStore } from "@/features/profile/store/useProfileStore";
 import { showNotification } from "@/lib/notification";
+import { createMessageSubmission, type MessageSubmission } from "@/features/chat/utils/messageSubmission";
 
 export const useChatSocket = (
   conversationId: string | null,
@@ -15,11 +16,12 @@ export const useChatSocket = (
   const scope = useMemo(captureSession, []);
   const socket = getSocket(scope);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const undispatched = useRef<MessageSubmission | null>(null);
 
   useEffect(() => {
     if (!socket || !isCurrentSession(scope)) return;
     let listening = true;
-    const onReceiveMessage = async (message: any) => {
+    const consumeMessage = async (message: any, confirmationOnly: boolean) => {
       if (!isCurrentSession(scope)) return;
       const convId = message.conversationId?.toString();
       const revision = withdrawalEvictionRevision();
@@ -43,6 +45,12 @@ export const useChatSocket = (
         senderId: sendId,
       };
 
+      if (confirmationOnly) {
+        if (sendId === currentUserId && useMessageStore.getState().addMessage(cleanMessage, true)) {
+          invalidateChatRecovery();
+        }
+        return;
+      }
       const duplicate = useMessageStore.getState().messages[convId]?.some(row => row._id === message._id);
       useMessageStore.getState().addMessage(cleanMessage);
       const stored = useMessageStore.getState().messages[convId]?.find(row => row._id === message._id);
@@ -89,6 +97,8 @@ export const useChatSocket = (
         }
       }
     };
+    const onReceiveMessage = (message: any) => void consumeMessage(message, false);
+    const onMessageConfirmed = (message: any) => void consumeMessage(message, true);
 
     const onMessagesRead = (data: any) => {
       if (!isCurrentSession(scope)) return;
@@ -100,7 +110,7 @@ export const useChatSocket = (
 
     const onMessageFailed = (data: any) => {
       if (!isCurrentSession(scope)) return;
-      updatePending(data.tempId, "unknown");
+      updatePending(data.tempId, data.code === "MESSAGE_ID_CONFLICT" ? "failed" : "unknown");
     };
 
     const onRateLimited = (data: { event: string; tempId?: string }) => {
@@ -148,7 +158,7 @@ export const useChatSocket = (
       useConversationStore.getState().setTyping(convId, uid, false);
     };
 
-    const onChatRestored = ({ conversationId: convId }: any) => {
+    const onChatRestored = () => {
       if (!isCurrentSession(scope)) return;
       // Re-fetch conversations so the restored chat appears in sidebar
       invalidateChatRecovery();
@@ -209,6 +219,7 @@ export const useChatSocket = (
 
     // REGISTER EVENTS
     socket.on("receive_message", onReceiveMessage);
+    socket.on("message_confirmed", onMessageConfirmed);
     socket.on("messages_read", onMessagesRead);
     socket.on("message_failed", onMessageFailed);
     socket.on("rate_limited", onRateLimited);
@@ -240,6 +251,7 @@ export const useChatSocket = (
       listening = false;
       detachRecovery();
       socket.off("receive_message", onReceiveMessage);
+      socket.off("message_confirmed", onMessageConfirmed);
       socket.off("messages_read", onMessagesRead);
       socket.off("message_failed", onMessageFailed);
       socket.off("rate_limited", onRateLimited);
@@ -276,10 +288,15 @@ export const useChatSocket = (
     } : undefined;
 
     stopTyping();
-    const tempId = `optimistic_${crypto.randomUUID()}`;
+    const previous = undispatched.current;
+    const submission = previous?.conversationId === convId && previous.content === content && previous.replyTo === replyToId
+      ? previous : createMessageSubmission(convId, content, replyToId);
+    undispatched.current = submission;
+    const tempId = `optimistic_${submission.clientMessageId}`;
 
     const optimisticMessage = {
       tempId,
+      clientMessageId: submission.clientMessageId,
       conversationId: convId,
       senderId: currentUserId,
       content,
@@ -288,12 +305,8 @@ export const useChatSocket = (
       ...(optimisticReplyTo ? { replyTo: optimisticReplyTo } : {}),
     };
 
-    if (!emitSocket(socket, scope, "send_message", {
-      conversationId: convId,
-      content,
-      tempId,
-      ...(replyToId ? { replyTo: replyToId } : {}),
-    })) return false;
+    if (!emitSocket(socket, scope, "send_message", { ...submission, tempId })) return false;
+    undispatched.current = null;
     useMessageStore.getState().addMessage(optimisticMessage);
     useConversationStore.getState().updateConversationFromMessage(optimisticMessage);
     sessionTimeout(scope, () => updatePending(tempId, "unknown"), 15_000);

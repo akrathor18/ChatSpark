@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { Types } from "mongoose";
+import { mongo, Types } from "mongoose";
 import { Conversation } from "../dist/models/conversations.model.js";
 import { ConversationMember } from "../dist/models/conversationMembers.model.js";
-import { Message } from "../dist/models/message.model.js";
+import { Message, messageSubmissionIndex } from "../dist/models/message.model.js";
 import { User } from "../dist/models/user.model.js";
-import { createMessage, deleteMessageForUser, editMessage, getConversationMessages, getMessageHistory, getMessageInfo, unsendMessage } from "../dist/services/message.service.js";
+import { createMessage, deleteMessageForUser, editMessage, getConversationMessages, getMessageHistory, getMessageInfo, serializeForViewer, unsendMessage } from "../dist/services/message.service.js";
 import { parseMessagePagination } from "../dist/services/messagePagination.js";
 import { deleteChatForUserService, markAsReadService } from "../dist/services/conversation.service.js";
 import { registerHandlers } from "../dist/socket/handlers.js";
@@ -16,6 +16,7 @@ const [alice, bob, outsider, chat, foreignChat, localMessage, foreignMessage, or
 const ids = { alice: String(alice), bob: String(bob), outsider: String(outsider), chat: String(chat) };
 const messageId = String(localMessage);
 let memberships, messages, users, conversations;
+const stagedWrites = new WeakMap();
 
 function matches(row, filter) {
   return Object.entries(filter).every(([key, value]) => {
@@ -40,6 +41,7 @@ function fixture(t, model, rows) {
     const found = rows.filter(row => matches(row, filter));
     for (const row of found) {
       Object.assign(row, changes.$set);
+      for (const key of Object.keys(changes.$unset ?? {})) delete row[key];
       for (const [key, value] of Object.entries(changes.$addToSet ?? {})) {
         if (!row[key].some(item => String(item) === String(value))) row[key].push(value);
       }
@@ -55,11 +57,26 @@ function fixture(t, model, rows) {
     }
     return options.limit ? found.slice(0, options.limit) : found;
   } }));
-  t.mock.method(collection, "insertOne", async row => {
-    rows.push(row);
+  t.mock.method(collection, "insertOne", async (row, options) => {
+    if (model === Message && row.clientMessageId && rows.some(existing =>
+      String(existing.senderId) === String(row.senderId) && existing.clientMessageId === row.clientMessageId)) {
+      throw new mongo.MongoServerError({ code: 11000, keyPattern: messageSubmissionIndex.key });
+    }
+    const staged = stagedWrites.get(options?.session);
+    if (staged) staged.push(() => rows.push(row));
+    else rows.push(row);
     return { acknowledged: true, insertedId: row._id };
   });
-  t.mock.method(collection, "findOneAndUpdate", async (filter, changes) => update(filter, changes)[0] ?? null);
+  t.mock.method(collection, "findOneAndUpdate", async (filter, changes, options) => {
+    const previous = find(filter)[0] ?? null;
+    const staged = stagedWrites.get(options?.session);
+    if (staged) {
+      staged.push(() => update(filter, changes));
+      return previous;
+    }
+    const updated = update(filter, changes)[0] ?? null;
+    return options?.returnDocument === "after" ? updated : previous;
+  });
   t.mock.method(collection, "updateOne", async (filter, changes) => ({ modifiedCount: update(filter, changes).length }));
   t.mock.method(collection, "updateMany", async (filter, changes) => ({ modifiedCount: update(filter, changes).length }));
 }
@@ -87,6 +104,132 @@ beforeEach(t => {
 function send(senderId, extra = {}) {
   return createMessage({ conversationId: ids.chat, senderId, content: "hello", ...extra });
 }
+
+function keyedSends(t) {
+  t.mock.method(Message, "listIndexes", async () => [{ ...messageSubmissionIndex, unique: true }]);
+  const client = new mongo.MongoClient("mongodb://127.0.0.1:1");
+  t.after(() => client.close());
+  let commits = Promise.resolve();
+  t.mock.method(Message.db, "transaction", callback => {
+    const transaction = commits.then(async () => {
+      const session = client.startSession();
+      const staged = [];
+      stagedWrites.set(session, staged);
+      try {
+        const result = await callback(session);
+        staged.forEach(apply => apply());
+        return result;
+      } finally {
+        await session.endSession();
+      }
+    });
+    commits = transaction.catch(() => {});
+    return transaction;
+  });
+  return { clientMessageId: crypto.randomUUID() };
+}
+
+test("keyed sends require the partial unique index and preserve legacy writes", async t => {
+  const [key, index] = Message.schema.indexes().find(([, options]) => options.name === messageSubmissionIndex.name);
+  assert.deepEqual(key, { senderId: 1, clientMessageId: 1 });
+  assert.equal(index.unique, true);
+  assert.equal(index._autoIndex, false);
+  assert.deepEqual(index.partialFilterExpression, { clientMessageId: { $type: "string" } });
+  t.mock.method(Message, "listIndexes", async () => [{ ...messageSubmissionIndex, unique: false }]);
+  await assert.rejects(send(ids.alice, { clientMessageId: crypto.randomUUID() }), { statusCode: 503 });
+  await assert.rejects(send(ids.alice, { clientMessageId: null }), { statusCode: 400 });
+  assert.equal(Message.collection.insertOne.mock.callCount(), 0);
+  const [{ message: first }, { message: second }] = await Promise.all([send(ids.alice), send(ids.alice)]);
+  assert.notEqual(String(first._id), String(second._id));
+  assert.equal(first.clientMessageId, undefined);
+});
+
+test("repeated keyed requests return the current canonical DTO with no summary or restore writes", async t => {
+  const submission = keyedSends(t);
+  conversations[0].deletedFor.push({ user: bob, deletedAt: new Date() });
+  const first = await send(ids.alice, submission);
+  assert.equal(first.restoredChat, true);
+  await editMessage(String(first.message._id), ids.alice, "edited");
+  const next = await send(ids.alice, { ...submission, clientMessageId: crypto.randomUUID(), content: "newer" });
+  await deleteChatForUserService(ids.chat, ids.bob);
+  const summaryWrites = Conversation.collection.findOneAndUpdate.mock.callCount();
+  const retry = await send(ids.alice, submission);
+  assert.equal(retry.duplicate, true);
+  assert.equal(retry.restoredChat, false);
+  assert.equal(String(retry.message._id), String(first.message._id));
+  const own = await serializeForViewer(retry.message, ids.alice);
+  assert.equal(own.content, "edited");
+  assert.equal(own.clientMessageId, submission.clientMessageId);
+  assert.equal("submissionFingerprint" in own, false);
+  assert.equal("clientMessageId" in await serializeForViewer(retry.message, ids.bob), false);
+  assert.equal(String(conversations[0].lastMessageId), String(next.message._id));
+  assert.equal(String(conversations[0].deletedFor[0].user), ids.bob);
+  assert.equal(Message.collection.insertOne.mock.callCount(), 2);
+  assert.equal(Conversation.collection.findOneAndUpdate.mock.callCount(), summaryWrites);
+});
+
+test("concurrent keyed sends converge through the unique constraint with one summary update", async t => {
+  const submission = keyedSends(t);
+  const attempts = await Promise.all([send(ids.alice, submission), send(ids.alice, submission)]);
+  assert.equal(attempts.filter(result => result.duplicate).length, 1);
+  assert.equal(String(attempts[0].message._id), String(attempts[1].message._id));
+  assert.equal(Message.collection.insertOne.mock.callCount(), 2);
+  assert.equal(messages.filter(row => row.clientMessageId === submission.clientMessageId).length, 1);
+  assert.equal(Conversation.collection.findOneAndUpdate.mock.callCount(), 1);
+});
+
+test("a failed summary write rolls back the keyed insert and the same key can be retried", async t => {
+  const submission = keyedSends(t);
+  const update = Conversation.collection.findOneAndUpdate;
+  update.mock.mockImplementationOnce(async () => { throw Error("summary write failed"); });
+  await assert.rejects(send(ids.alice, submission), /summary write failed/);
+  assert.equal(messages.some(row => row.clientMessageId === submission.clientMessageId), false);
+  const retry = await send(ids.alice, submission);
+  assert.equal(retry.duplicate, false);
+  assert.equal(String(conversations[0].lastMessageId), String(retry.message._id));
+});
+
+test("sender-scoped keys reject conflicting content, conversation and replies", async t => {
+  const submission = keyedSends(t);
+  memberships.push({ conversationId: foreignChat, userId: alice });
+  await send(ids.alice, { ...submission, replyTo: messageId });
+  const conflict = { statusCode: 409, code: "MESSAGE_ID_CONFLICT" };
+  await assert.rejects(send(ids.alice, { ...submission, replyTo: messageId, content: "changed" }), conflict);
+  await assert.rejects(send(ids.alice, { ...submission, replyTo: String(orphan) }), conflict);
+  await assert.rejects(send(ids.alice, submission), conflict);
+  await assert.rejects(send(ids.alice, { ...submission, conversationId: String(foreignChat) }), conflict);
+  await deleteMessageForUser(messageId, ids.alice);
+  const retried = await send(ids.alice, { ...submission, replyTo: messageId });
+  assert.equal(retried.duplicate, true);
+  assert.equal((await serializeForViewer(retried.message, ids.alice)).replyTo, null);
+  assert.equal((await send(ids.bob, submission)).duplicate, false);
+  assert.equal(Message.collection.insertOne.mock.callCount(), 2);
+});
+
+test("duplicate requests recheck account, membership, blocking, deletion and withdrawal", async t => {
+  const submission = keyedSends(t);
+  const first = await send(ids.alice, submission);
+  const [member] = memberships.splice(0, 1);
+  await assert.rejects(send(ids.alice, submission), { statusCode: 404 });
+  memberships.unshift(member);
+  users[1].blockedUsers = [alice];
+  await assert.rejects(send(ids.alice, submission), { statusCode: 403 });
+  users[1].blockedUsers = [];
+  const [account] = users.splice(0, 1);
+  await assert.rejects(send(ids.alice, submission), { statusCode: 401 });
+  users.unshift(account);
+  await deleteChatForUserService(ids.chat, ids.alice);
+  await assert.rejects(send(ids.alice, submission), { statusCode: 404 });
+  conversations[0].deletedFor = [];
+  await unsendMessage(String(first.message._id), ids.alice);
+  await assert.rejects(send(ids.alice, submission), { statusCode: 404 });
+  assert.equal(messages.find(row => row.clientMessageId === submission.clientMessageId).submissionFingerprint, undefined);
+  const privateSubmission = { clientMessageId: crypto.randomUUID() };
+  const privateMessage = await send(ids.alice, privateSubmission);
+  await deleteMessageForUser(String(privateMessage.message._id), ids.alice);
+  await assert.rejects(send(ids.alice, privateSubmission), { statusCode: 404 });
+  assert.equal(Message.collection.insertOne.mock.callCount(), 2);
+});
 
 test("invalid IDs, absent conversations and non-members cannot read or mutate", async () => {
   await assert.rejects(getConversationMessages("invalid", ids.alice), { statusCode: 400 });
@@ -149,7 +292,7 @@ test("ownership, edit window, current membership, and delete-for-me remain enfor
 });
 
 
-test("socket handlers use authenticated identity and exclude stale room members", async () => {
+function socketFixture() {
   const sockets = [];
   const emitted = [];
   const io = {
@@ -161,7 +304,7 @@ test("socket handlers use authenticated identity and exclude stale room members"
   function connect(userId) {
     const handlers = new Map();
     const socket = {
-      id: `socket-${userId}`, connected: true, data: { userId, sessionExpiresAt: Date.now() + 60_000 }, rooms: new Set(),
+      id: `socket-${userId}-${crypto.randomUUID()}`, connected: true, data: { userId, sessionExpiresAt: Date.now() + 60_000 }, rooms: new Set(),
       on: (event, handler) => handlers.set(event, handler),
       join: async room => socket.rooms.add(room),
       emit: (event, data) => emitted.push({ rooms: [socket.id], event, data }),
@@ -172,6 +315,11 @@ test("socket handlers use authenticated identity and exclude stale room members"
     registerHandlers(io, socket);
     return socket;
   }
+  return { connect, emitted, sockets };
+}
+
+test("socket handlers use authenticated identity and exclude stale room members", async () => {
+  const { connect, emitted, sockets } = socketFixture();
   const sender = connect(ids.alice);
   const recipient = connect(ids.bob);
   const stranger = connect(ids.outsider);
@@ -248,6 +396,49 @@ test("socket handlers use authenticated identity and exclude stale room members"
   assert.equal(emitted.at(-1).event, "message_unsent");
   assert.deepEqual(emitted.at(-1).rooms, [sender.id, recipient.id]);
   assert.equal(messages[0].isUnsent, true);
+});
+
+test("concurrent socket retries emit one delivery and restore, plus a private canonical confirmation", async t => {
+  const { connect, emitted } = socketFixture();
+  const submission = { ...keyedSends(t), conversationId: ids.chat, replyTo: messageId, content: "hello" };
+  const sender = connect(ids.alice);
+  const retrySocket = connect(ids.alice);
+  const recipient = connect(ids.bob);
+  conversations[0].deletedFor.push({ user: bob, deletedAt: new Date() });
+  messages[0].deletedFor.push(bob);
+  await recipient.request("register_user");
+  await Promise.all([sender.request("send_message", { ...submission, tempId: "first" }),
+    retrySocket.request("send_message", { ...submission, tempId: "retry" })]);
+  const deliveries = emitted.filter(entry => entry.event === "receive_message");
+  assert.equal(deliveries.length, 2);
+  const peer = deliveries.find(entry => entry.rooms.includes(recipient.id));
+  const own = deliveries.find(entry => !entry.rooms.includes(recipient.id));
+  assert.deepEqual(peer.rooms, [recipient.id]);
+  assert.equal(peer.data.replyTo, null);
+  assert.equal("tempId" in peer.data, false);
+  assert.equal("clientMessageId" in peer.data, false);
+  assert.equal(own.data.replyTo.content, "fixture message");
+  assert.equal(own.data.clientMessageId, submission.clientMessageId);
+  const confirmations = emitted.filter(entry => entry.event === "message_confirmed");
+  assert.equal(confirmations.length, 1);
+  assert.equal(confirmations[0].rooms.length, 1);
+  assert.ok([sender.id, retrySocket.id].includes(confirmations[0].rooms[0]));
+  assert.notEqual(confirmations[0].rooms[0], own.rooms[0]);
+  assert.equal(String(confirmations[0].data._id), String(own.data._id));
+  assert.equal(confirmations[0].data.content, "hello");
+  assert.equal(own.data.tempId === "first" ? confirmations[0].data.tempId : own.data.tempId, "retry");
+  assert.equal(emitted.filter(entry => entry.event === "chatRestored").length, 1);
+  assert.equal(Conversation.collection.findOneAndUpdate.mock.callCount(), 1);
+  await retrySocket.request("send_message", { ...submission, content: "conflict", tempId: "wrong" });
+  assert.equal(emitted.at(-1).data.code, "MESSAGE_ID_CONFLICT");
+  memberships.splice(0, 1);
+  await sender.request("send_message", submission);
+  assert.equal(emitted.at(-1).event, "message_failed");
+  assert.equal("content" in emitted.at(-1).data, false);
+  const beforeExpiry = emitted.length;
+  sender.data.sessionExpiresAt = Date.now() - 1;
+  await sender.request("send_message", submission);
+  assert.equal(emitted.length, beforeExpiry);
 });
 
 
