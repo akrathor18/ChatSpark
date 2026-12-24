@@ -1,7 +1,7 @@
 import api from "@/api/axios";
 
-export const getProfile = async () => {
-    return api.get("/users/profile");
+export const getProfile = async (signal?: AbortSignal) => {
+    return api.get("/users/profile", { signal });
 }
 
 export const updateUsername = async (username: string) => {
@@ -52,6 +52,6 @@ export const unblockUser = async (targetId: string) => {
     return api.post("/users/unblock", { targetId });
 }
 
-export const getBlockedUsers = async () => {
-    return api.get("/users/blocked");
+export const getBlockedUsers = async (signal?: AbortSignal) => {
+    return api.get("/users/blocked", { signal });
 }

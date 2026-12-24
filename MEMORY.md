@@ -1,5 +1,10 @@
 # ChatSpark project memory
 
+## Current milestone — accelerate the secure offline MVP
+
+- At `4c0510c`, Delete Chat reconciliation is committed and the verified baseline is 96 Node tests (66 client, 30 server), including all 85 previously accepted security regressions. Complete the approved 2D.3 authoritative recovery and 2D.4 delivery/connectivity UI together. The revised issue-handling policy in AGENTS.md permits narrow focused corrections without another approval cycle; critical blockers still stop the milestone. Track unrelated debt in `docs/TECHNICAL_DEBT.md`.
+- Next milestone after acceptance: server-side message idempotency and IndexedDB foundation, then offline cache and durable queue/synchronization work. No persistent chat storage or replay is present yet. End with the full verification matrix and review before commit/deployment.
+
 ## Delete Chat rollback freshness correction during Phase 2D.3
 
 - The user accepted the 85-test and browser verification baseline from the presence and Message Info remediation and authorized resuming recovery. AGENTS.md now requires viewer authorization, scoped asynchronous ownership and freshness across private-data paths.

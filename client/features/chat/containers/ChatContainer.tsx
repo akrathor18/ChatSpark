@@ -9,7 +9,7 @@ import { useConversationStore } from "../store/useConversationStore"
 import { INITIAL_HISTORY_INDEX, useMessageStore } from "../store/useMessageStore"
 import { useChatSocket } from "../hooks/useChatSocket"
 import * as messageService from "../services/message.service"
-import { emitSocket, getSocket } from "@/lib/socket"
+import { emitSocket, getSocket, retryChatRecovery } from "@/lib/socket"
 import { VirtuosoHandle } from "react-virtuoso"
 import { requestNotificationPermission } from "@/lib/notification"
 
@@ -47,6 +47,8 @@ interface ChatContainerProps {
     user: ChatUser | null
     messages: Message[]
     onSendMessage: (content: string, replyToId?: string) => boolean
+    deliveryReady: boolean
+    deliveryNotice: string
     onTyping?: () => void
     onBack?: () => void
     onDeleteChat?: () => void
@@ -61,6 +63,8 @@ export function ChatContainer({
     user,
     messages,
     onSendMessage,
+    deliveryReady,
+    deliveryNotice,
     onTyping,
     onBack,
     onDeleteChat,
@@ -76,7 +80,7 @@ export function ChatContainer({
     const infoOwner = useRef<typeof infoTarget>(null)
     const nextOpening = useRef(0)
     const { typingUsers, selectedConversationId, replyingTo, setReplyingTo } = useConversationStore();
-    const { fetchMessages, fetchOlderMessages, history, isLoading, error, removeMessage, updateMessage } = useMessageStore();
+    const { fetchOlderMessages, history, isLoading, error, removeMessage, updateMessage } = useMessageStore();
     const pagination = selectedConversationId ? history[selectedConversationId] : undefined;
     const ownsInfo = useCallback((target: MessageInfoTarget) => {
         return infoOwner.current === target && useConversationStore.getState().selectedConversationId === target.conversationId &&
@@ -253,8 +257,7 @@ export function ChatContainer({
             // Persist to backend
             await messageService.deleteMessageForMe(messageId)
             if (isCurrentSession(scope)) {
-                removeMessage(selectedConversationId, messageId)
-                useConversationStore.getState().invalidatePreview(selectedConversationId, messageId)
+                useMessageStore.getState().confirmRemoval(selectedConversationId, messageId)
             }
         } catch (err) {
             if (isCurrentSession(scope)) console.error("Failed to delete message:", err)
@@ -302,6 +305,8 @@ export function ChatContainer({
                 virtuosoRef={virtuosoRef}
                 inputRef={inputRef}
                 onSend={handleSend}
+                deliveryReady={deliveryReady}
+                deliveryNotice={deliveryNotice}
                 onInputChange={handleInputChange}
                 onKeyDown={handleKeyDown}
                 onBack={onBack}
@@ -311,7 +316,7 @@ export function ChatContainer({
                 hasMore={pagination?.hasMore ?? false}
                 olderHistoryError={pagination?.olderError}
                 historyError={error}
-                onRetryHistory={() => { if (selectedConversationId) void fetchMessages(selectedConversationId) }}
+                onRetryHistory={retryChatRecovery}
                 firstItemIndex={pagination?.firstItemIndex ?? INITIAL_HISTORY_INDEX}
                 onAtBottomChange={trackTail}
                 isLoading={isLoading}

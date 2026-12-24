@@ -272,6 +272,13 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const send = data => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(data)); };
         if (pathname === "/api/auth/identity") return send(identity);
         if (pathname === "/api/gateway/users/profile") return send({ _id: accountId, name: "Viewer" });
+        if (pathname === "/api/gateway/users/blocked") return send([]);
+        if (pathname === "/api/gateway/conversations/" + conversationId) return send({ data: {
+            conversationId, user: { _id: peerId, name: "History peer", username: "peer" }, canSend: true,
+        } });
+        if (pathname === "/api/gateway/conversations/" + otherConversationId) return send({ data: {
+            conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" }, canSend: true,
+        } });
         if (pathname === "/api/gateway/conversations") return send({ data: [{
             conversationId, user: { _id: peerId, name: "History peer", username: "peer" }, lastMessage: "opening",
         }, { conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" } }] });
@@ -305,6 +312,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         socket = client;
         client.on("register_user", ack => { if (typeof ack === "function") ack({ ok: true }); });
         client.on("get_online_users", ack => { if (typeof ack === "function") ack({ ok: true, users: [] }); });
+        client.on("set_active_conversation", (payload, ack) => ack({ ok: true, conversationId: payload.conversationId, canSend: Boolean(payload.conversationId) }));
         client.on("send_message", payload => { sent = payload; });
     });
     server.listen(0, "127.0.0.1");

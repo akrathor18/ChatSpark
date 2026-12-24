@@ -18,6 +18,11 @@ export const connectivityStore = createStore(() => ({
     lastHttpSuccess: 0,
     lastSocketSuccess: 0,
     lastRecovery: 0,
+    readyConversation: null as string | null,
+    readyEpoch: -1,
+    canSend: false,
+    recoveryAttempts: 0,
+    recoveryError: null as string | null,
 }));
 registerPrivateReset(() => connectivityStore.setState(connectivityStore.getInitialState(), true));
 
@@ -37,8 +42,11 @@ export function observeApiResponse(scope: SessionScope | undefined, started: num
     else if (status >= 500) observeHttp(scope, started, "reachable", "unavailable");
 }
 
-export function socketDeliveryReady(scope = captureSession()) {
-    return isCurrentSession(scope) && connectivityStore.getState().socket === "connected";
+export function socketDeliveryReady(scope = captureSession(), conversationId?: string | null) {
+    const state = connectivityStore.getState();
+    return isCurrentSession(scope) && state.socket === "connected" && state.recovery === "synchronized" &&
+        state.readyEpoch === state.connectionEpoch && state.canSend && !!state.readyConversation &&
+        (conversationId === undefined || state.readyConversation === conversationId);
 }
 
 export async function probeBackend(scope: SessionScope, signal: AbortSignal) {

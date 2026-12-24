@@ -1,5 +1,5 @@
 import { AppError } from "../utils/AppError.js";
-import { createConversationService, getUserConversationsService, markAsReadService, deleteChatForUserService } from "../services/conversation.service.js";
+import { createConversationService, getUserConversationsService, markAsReadService, deleteChatForUserService, getConversationDescriptorService } from "../services/conversation.service.js";
 import type { Request, Response } from "express";
 
 export const createConversationController = async (req: Request, res: Response) => {
@@ -68,6 +68,16 @@ export const markAsReadController = async (req: Request, res: Response) => {
             success: false,
             message: error instanceof AppError ? error.message : "Failed to mark conversation as read"
         });
+    }
+};
+
+export const getConversationDescriptorController = async (req: Request, res: Response) => {
+    try {
+        const data = await getConversationDescriptorService(req.params.id as string, (req as any).user.id);
+        res.status(200).json({ success: true, data });
+    } catch (error) {
+        const status = error instanceof AppError ? error.statusCode : 500;
+        res.status(status).json({ success: false, message: error instanceof AppError ? error.message : "Failed to load conversation" });
     }
 };
 

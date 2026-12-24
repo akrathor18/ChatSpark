@@ -31,10 +31,12 @@ interface ConversationState {
     invalidateComposer: (conversationId: string, messageId: string, scope?: SessionScope | null) => void;
     invalidatePreview: (conversationId: string, messageId: string) => void;
     fetchConversations: () => Promise<void>;
+    recoverConversations: (signal: AbortSignal) => Promise<void>;
+    applyDescriptor: (id: string, row: any) => void;
     createConversation: (userId: string) => Promise<any>;
     setSelectedConversationId: (id: string | null) => void;
     markAsRead: (id: string) => Promise<void>;
-    updateConversationFromMessage: (message: any) => void;
+    updateConversationFromMessage: (message: any, coordinated?: boolean) => void;
     deleteChatForUser: (conversationId: string) => Promise<void>;
     resetOnlineUsers: () => void;
     setUserOnline: (userId: string, isOnline: boolean, lastSeen?: string) => void;
@@ -58,6 +60,7 @@ let presenceRevision = 0;
 let pendingRefresh: { signal: AbortSignal; ids: Set<string> } | undefined;
 type DeleteOperation = { controller: AbortController; revision: number; reconciling: boolean };
 const deletions = new Map<string, DeleteOperation>();
+let recoveryList: { observations: Map<string, any>; overflow: boolean } | undefined;
 
 function invalidateListRead() {
     listRevision++;
@@ -159,6 +162,12 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         get().invalidateComposer(id, target, scope);
         const deletion = deletions.get(id);
         if (deletion) deletion.revision++;
+        if (recoveryList) {
+            listRevision++;
+            set(state => ({ conversations: state.conversations.map(row => row.conversationId === id &&
+                (!row.lastMessageId || row.lastMessageId === target) ? { ...row, lastMessage: null } : row) }));
+            return;
+        }
         const state = get();
         const row = state.conversations.find(c => c.conversationId === id);
         if (!row && !state.isLoading) return;
@@ -201,6 +210,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     },
 
     fetchConversations: async () => {
+        if (recoveryList) return;
         const scope = captureSession();
         if (!isCurrentSession(scope)) return;
         const revision = listRead = ++listRevision;
@@ -228,6 +238,52 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         } finally {
             if (listRead === revision) listRead = undefined;
         }
+    },
+
+    recoverConversations: async signal => {
+        const scope = captureSession();
+        if (!isCurrentSession(scope) || signal.aborted) throw Error("Recovery cancelled");
+        const request = { observations: new Map<string, any>(), overflow: false };
+        recoveryList = request;
+        const revision = ++listRevision;
+        const owns = () => isCurrentSession(scope) && !signal.aborted && recoveryList === request;
+        try {
+            const rows = conversationRows(await conversationService.fetchConversations("", signal));
+            if (!owns() || revision !== listRevision || request.overflow) throw Error("Conversation list changed during recovery");
+            const state = get();
+            const presence = reconcilePresence(state, rows);
+            const canonical = rows.filter(row => !deletions.has(String(row.conversationId)));
+            for (const message of request.observations.values()) {
+                const id = String(message.conversationId);
+                if (deletions.has(id)) continue;
+                const index = canonical.findIndex(row => String(row.conversationId) === id);
+                const retained = presence.conversations.find(row => String(row.conversationId) === id);
+                if (index < 0) {
+                    throw Error("Conversation outside authoritative page requires another read");
+                }
+                const row = canonical[index];
+                const newer = !row.lastMessageAt || String(message.createdAt) > String(row.lastMessageAt) ||
+                    (message.createdAt === row.lastMessageAt && String(message._id ?? "") > String(row.lastMessageId ?? ""));
+                if (newer && message._id !== row.lastMessageId) {
+                    canonical.splice(index, 1);
+                    canonical.unshift({ ...row, lastMessageId: message._id, lastMessage: message.isUnsent ? null : message.content,
+                        lastMessageAt: message.createdAt, unreadCount: Math.max(row.unreadCount ?? 0, retained?.unreadCount ?? 0) });
+                }
+            }
+            set({ ...presence, conversations: canonical.slice(0, 20), isLoading: false, error: null,
+                deleteIssues: Object.fromEntries(Object.entries(state.deleteIssues).filter(([id]) => deletions.has(id))) });
+        } finally {
+            if (recoveryList === request) recoveryList = undefined;
+        }
+    },
+
+    applyDescriptor: (id, row) => {
+        if (get().selectedConversationId !== id || row.conversationId !== id) return;
+        set(state => {
+            const presence = reconcilePresence(state, [row]);
+            const peer = Array.isArray(row.user) ? row.user[0] : row.user;
+            return { ...presence, selectedConversationUser: peer ? { user: { ...peer, id: peer._id } } : null };
+        });
     },
 
     createConversation: async (userId) => {
@@ -394,7 +450,14 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         }
     },
 
-    updateConversationFromMessage: (message: any) => {
+    updateConversationFromMessage: (message: any, coordinated = false) => {
+        if (recoveryList) {
+            const key = String(message._id ?? message.tempId ?? "");
+            if (!recoveryList.observations.has(key) && recoveryList.observations.size >= 512) {
+                recoveryList.overflow = true;
+                recoveryList.observations.clear();
+            } else if (!recoveryList.overflow) recoveryList.observations.set(key, message);
+        }
         const deletion = deletions.get(String(message.conversationId));
         if (deletion) {
             deletion.revision++;
@@ -412,6 +475,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             invalidateOverlappingList();
             const updatedConversations = [...conversations];
             const conversation = updatedConversations[convIndex];
+            if (message._id && conversation.lastMessageId === message._id) return;
+            if (message.createdAt && conversation.lastMessageAt && message.createdAt < conversation.lastMessageAt) return;
 
             const updatedConv = {
                 ...conversation,
@@ -428,12 +493,12 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             });
 
             // If it's the current chat, make sure the backend knows it's read
-            if (isCurrentChat) {
+            if (isCurrentChat && !coordinated) {
                 markAsRead(message.conversationId);
             }
         } else {
             // New conversation or not in list - refresh
-            fetchConversations();
+            if (!recoveryList && !coordinated) void fetchConversations().catch(() => {});
         }
     },
 
@@ -590,6 +655,7 @@ registerPrivateReset(() => {
     deletions.clear();
     listRead = undefined;
     pendingRefresh = undefined;
+    recoveryList = undefined;
     listRevision++;
     presenceRevision++;
     useConversationStore.setState(useConversationStore.getInitialState(), true);

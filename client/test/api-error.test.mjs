@@ -951,6 +951,125 @@ function controlledConversationRequests(t) {
 }
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 
+const { createChatRecovery } = await import("../features/chat/services/chatRecovery.ts");
+const { connectivityStore, socketDeliveryReady } = await import("../lib/connectivity.ts");
+const recoveryA = "123456789012345678901236", recoveryB = "123456789012345678901237";
+const recoveryPeer = { _id: "123456789012345678901238", name: "Peer" };
+const recoveryRow = id => ({ conversationId: id, user: recoveryPeer, canSend: true, lastMessage: null, unreadCount: 0 });
+function recoveryResponses(config) {
+    if (config.url === "/conversations/") return { data: [recoveryRow(recoveryB)] }; // A is outside the first page
+    if (config.url.startsWith("/conversations/")) return { data: recoveryRow(config.url.split("/").at(-1)) };
+    if (config.url === "/users/profile") return { _id: accountId, name: "Viewer" };
+    if (config.url === "/users/blocked") return [];
+    if (config.url.startsWith("/messages/")) {
+        const conversationId = config.url.split("/").at(-1);
+        return historyPage([historyRow(10, { conversationId })]);
+    }
+    throw Error(`Unexpected recovery request ${config.url}`);
+}
+async function untilRecovery(condition) {
+    for (let n = 0; n < 100; n++) { if (condition()) return; await nextTurn(); }
+    assert.fail("Recovery condition did not complete");
+}
+
+test("recovery independently authorizes selected chat and gates delivery on all required reads", async t => {
+    useConversationStore.setState({ selectedConversationId: recoveryA });
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    const calls = [];
+    mockHistoryAdapter(t, async config => {
+        calls.push(config.url);
+        return historyResponse(recoveryResponses(config), config);
+    });
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
+        register: async () => { calls.push("register"); }, select: async id => { calls.push("room"); return { ok: true, conversationId: id, canSend: Boolean(id) }; } });
+    t.after(owner.dispose);
+    owner.transportChanged();
+    assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
+    await untilRecovery(() => socketDeliveryReady(captureSession(), recoveryA));
+    assert.deepEqual(calls.slice(0, 2), ["register", "room"]);
+    assert.equal(calls.filter(path => path === "/conversations/").length, 1);
+    assert.ok(calls.includes(`/conversations/${recoveryA}`));
+    assert.equal(useConversationStore.getState().selectedConversationUser.user.id, recoveryPeer._id);
+    assert.equal(useMessageStore.getState().messages[recoveryA].length, 1);
+    assert.ok(!calls.some(path => path.endsWith("/read")));
+    owner.wake(); await nextTurn();
+    assert.equal(calls.filter(path => path === "/conversations/").length, 1);
+});
+
+test("rapid A B A delayed acknowledgments cannot restore obsolete delivery readiness", async t => {
+    useConversationStore.setState({ selectedConversationId: recoveryA });
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    mockHistoryAdapter(t, async config => historyResponse(recoveryResponses(config), config));
+    const pending = [];
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
+        register: async () => {}, select: id => new Promise(resolve => pending.push({ id, resolve })) });
+    t.after(owner.dispose);
+    owner.transportChanged(); await untilRecovery(() => pending.length === 1);
+    useConversationStore.setState({ selectedConversationId: recoveryB }); await untilRecovery(() => pending.length === 2);
+    useConversationStore.setState({ selectedConversationId: recoveryA }); await untilRecovery(() => pending.length === 3);
+    for (const stale of pending.slice(0, 2)) stale.resolve({ ok: true, conversationId: stale.id, canSend: true });
+    await nextTurn(); assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
+    pending[2].resolve({ ok: true, conversationId: recoveryA, canSend: true });
+    await untilRecovery(() => socketDeliveryReady(captureSession(), recoveryA));
+    useConversationStore.setState({ selectedConversationId: null });
+    await untilRecovery(() => pending.length === 4);
+    assert.equal(pending[3].id, null);
+    pending[3].resolve({ ok: true, conversationId: null, canSend: false });
+    await untilRecovery(() => connectivityStore.getState().recovery === "synchronized");
+    assert.equal(socketDeliveryReady(captureSession()), false);
+});
+
+test("REST-only recovery stays read-only and reconnect requires a new room and read pass", async t => {
+    useConversationStore.setState({ selectedConversationId: recoveryA });
+    let connected = false, selections = 0, reads = 0;
+    mockHistoryAdapter(t, async config => { if (config.url === "/conversations/") reads++; return historyResponse(recoveryResponses(config), config); });
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => connected, eligible: () => true,
+        register: async () => {}, select: async id => { selections++; return { ok: true, conversationId: id, canSend: true }; } });
+    t.after(owner.dispose);
+    owner.transportChanged();
+    await untilRecovery(() => connectivityStore.getState().recovery === "synchronized");
+    assert.equal(selections, 0); assert.equal(socketDeliveryReady(captureSession()), false);
+    connected = true; connectivityStore.setState({ socket: "connected", connectionEpoch: 1 }); owner.transportChanged();
+    await untilRecovery(() => socketDeliveryReady(captureSession(), recoveryA));
+    assert.equal(selections, 1); assert.equal(reads, 2);
+});
+
+test("recovery stops after three failed automatic attempts and explicit retry safely resumes", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    t.mock.method(Math, "random", () => 0.5);
+    let fail = true, passes = 0;
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    mockHistoryAdapter(t, async config => {
+        if (config.url === "/conversations/") passes++;
+        if (fail && config.url === "/users/blocked") throw httpFailure(503, { message: "blocked list unavailable" });
+        return historyResponse(recoveryResponses(config), config);
+    });
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
+        register: async () => {}, select: async id => ({ ok: true, conversationId: id, canSend: false }) });
+    t.after(owner.dispose);
+    owner.transportChanged();
+    await untilRecovery(() => connectivityStore.getState().recoveryAttempts === 1);
+    t.mock.timers.tick(1000); await untilRecovery(() => connectivityStore.getState().recoveryAttempts === 2);
+    t.mock.timers.tick(2000); await untilRecovery(() => connectivityStore.getState().recoveryAttempts === 3);
+    t.mock.timers.tick(120000); await nextTurn(); assert.equal(passes, 6);
+    assert.equal(connectivityStore.getState().socket, "connected");
+    fail = false; owner.retry(); await untilRecovery(() => connectivityStore.getState().recovery === "synchronized");
+    assert.equal(passes, 7);
+});
+
+test("recovery rejects registration denial but permits authorized REST reads and never enables sending", async t => {
+    useConversationStore.setState({ selectedConversationId: recoveryA });
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    mockHistoryAdapter(t, async config => historyResponse(recoveryResponses(config), config));
+    let selections = 0;
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
+        register: async () => { throw Error("ack timeout"); }, select: async () => { selections++; throw Error("unexpected"); } });
+    t.after(owner.dispose); owner.transportChanged();
+    await untilRecovery(() => connectivityStore.getState().recoveryAttempts === 1);
+    assert.equal(selections, 0); assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
+    assert.equal(useMessageStore.getState().messages[recoveryA].length, 1);
+});
+
 for (const removal of ["withdrawal", "private deletion"]) {
     test(`Delete Chat reconciliation discards a read crossing confirmed ${removal}`, async t => {
         const chat = useConversationStore.getState;

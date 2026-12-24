@@ -3,10 +3,12 @@
 import { io, type Socket } from "socket.io-client";
 import { normalizeApiError } from "../api/api-error";
 import { endCurrentSession, permitsSocketWork } from "./browser-session";
-import { connectivityStore, probeBackend } from "./connectivity";
+import { connectivityStore, probeBackend, socketDeliveryReady } from "./connectivity";
 import { createReconnectScheduler } from "./reconnect";
 import { requestSocketTicket } from "./socket-authentication";
 import { captureSession, isCurrentSession, setSocketDisposer, type SessionScope } from "./session";
+import { createChatRecovery, type RoomResult } from "../features/chat/services/chatRecovery";
+import { useConversationStore } from "../features/chat/store/useConversationStore";
 
 type EventPayloads = {
     send_message: { conversationId: string; content: string; tempId: string; replyTo?: string };
@@ -19,7 +21,8 @@ type EventPayloads = {
     get_online_users: undefined;
 };
 
-let owned: { socket: Socket; scope: SessionScope; start: () => void } | undefined;
+let owned: { socket: Socket; scope: SessionScope; start: () => void; attach: () => () => void;
+    retry: () => void; invalidate: () => void } | undefined;
 
 function discardBuffers(socket: Socket) {
     socket.sendBuffer.length = 0;
@@ -29,6 +32,10 @@ function discardBuffers(socket: Socket) {
 export function emitSocket<Event extends keyof EventPayloads>(socket: Socket | null, scope: SessionScope | null,
     event: Event, ...args: EventPayloads[Event] extends undefined ? [] : [EventPayloads[Event]]) {
     if (!scope || !socket?.connected || owned?.socket !== socket || !permitsSocketWork(scope)) return false;
+    if (["send_message", "unsend_message", "typing", "stop_typing"].includes(event)) {
+        const id = (args[0] as { conversationId?: string } | undefined)?.conversationId;
+        if (!id || !canDeliver(socket, scope, id)) return false;
+    }
     const ephemeral = event === "typing" || event === "stop_typing";
     if (ephemeral) {
         socket.volatile.emit(event, ...args);
@@ -43,10 +50,13 @@ export function emitSocket<Event extends keyof EventPayloads>(socket: Socket | n
     return false;
 }
 
-type RoomReply = { ok: boolean; code?: string; retryAfterMs?: number; users?: string[] };
+export function canDeliver(socket: Socket | null, scope: SessionScope | null, id: string) {
+    return !!scope && !!socket?.connected && navigator.onLine !== false && owned?.socket === socket && permitsSocketWork(scope) &&
+        useConversationStore.getState().selectedConversationId === id && socketDeliveryReady(scope, id);
+}
 
 export async function acknowledgeRoom(socket: Socket, scope: SessionScope, event: "register_user" | "get_online_users" | "set_active_conversation",
-    payload?: { conversationId: string | null }): Promise<RoomReply> {
+    payload?: { conversationId: string | null }): Promise<RoomResult> {
     const epoch = connectivityStore.getState().connectionEpoch;
     const current = () => owned?.socket === socket && socket.connected && permitsSocketWork(scope) &&
         connectivityStore.getState().connectionEpoch === epoch;
@@ -59,7 +69,7 @@ export async function acknowledgeRoom(socket: Socket, scope: SessionScope, event
     if (!result || typeof result !== "object" || !("ok" in result) || typeof result.ok !== "boolean") {
         throw new Error("Invalid room acknowledgment");
     }
-    return result as RoomReply;
+    return result as RoomResult;
 }
 
 function connectWithTicket(socket: Socket, ticket: string, signal: AbortSignal): Promise<void> {
@@ -100,6 +110,26 @@ export function getSocket(scope = captureSession()) {
     });
     let started = false;
     let rejectedTickets = 0;
+    let recovery: ReturnType<typeof createChatRecovery> | undefined;
+    let attachments = 0;
+    let registration: { epoch: number; promise: Promise<void> } | undefined;
+    function register() {
+        const epoch = connectivityStore.getState().connectionEpoch;
+        if (registration?.epoch === epoch) return registration.promise;
+        const promise = (async () => {
+            const reply = await acknowledgeRoom(socket, scope!, "register_user");
+            if (!reply.ok) throw Object.assign(Error("Personal registration unavailable"), { retryAfterMs: reply.retryAfterMs });
+            try {
+                const snapshot = await acknowledgeRoom(socket, scope!, "get_online_users");
+                if (snapshot.ok && Array.isArray(snapshot.users) && snapshot.users.every(id => typeof id === "string")) {
+                    for (const listener of socket.listeners("online_users")) listener(snapshot.users);
+                }
+            } catch { /* Presence is optional. */ }
+        })();
+        registration = { epoch, promise };
+        void promise.catch(() => { if (registration?.promise === promise) registration = undefined; });
+        return promise;
+    }
     const updateSocket = (state: "connecting" | "connected" | "disconnected" | "backoff") => {
         if (isCurrentSession(scope)) connectivityStore.setState({ socket: state, socketObservedAt: Date.now() });
     };
@@ -122,6 +152,7 @@ export function getSocket(scope = captureSession()) {
         },
         failed(error) {
             updateSocket("disconnected");
+            recovery?.transportChanged();
             const failure = normalizeApiError(error);
             const details = error as { data?: { code?: string }; probeRetry?: number } | undefined;
             if (details?.data?.code === "TICKET_REJECTED") rejectedTickets++;
@@ -138,7 +169,8 @@ export function getSocket(scope = captureSession()) {
         if (navigator.onLine === false) {
             scheduler.pause();
             if (!socket.connected) updateSocket("disconnected");
-        } else scheduler.wake();
+            if (!socket.connected) recovery?.transportChanged();
+        } else { scheduler.wake(); recovery?.wake(); }
     };
     socket.on("connect", () => {
         if (!permitsSocketWork(scope)) { socket.disconnect(); return; }
@@ -146,30 +178,47 @@ export function getSocket(scope = captureSession()) {
         updateSocket("connected");
         connectivityStore.setState(state => ({
             connectionEpoch: state.connectionEpoch + 1, lastSocketSuccess: Date.now(), recovery: "pending",
+            readyEpoch: -1, readyConversation: null, canSend: false,
         }));
-        void acknowledgeRoom(socket, scope, "register_user").then(async registration => {
-            if (!registration.ok) return;
-            const snapshot = await acknowledgeRoom(socket, scope, "get_online_users");
-            if (snapshot.ok && Array.isArray(snapshot.users) && snapshot.users.every(id => typeof id === "string")) {
-                for (const listener of socket.listeners("online_users")) listener(snapshot.users);
-            }
-        }).catch(() => { /* A timed-out registration cannot establish readiness. */ });
+        void register().catch(() => {});
+        recovery?.transportChanged();
     });
     socket.on("disconnect", () => {
         discardBuffers(socket);
         updateSocket("disconnected");
+        registration = undefined;
+        connectivityStore.setState({ readyEpoch: -1, readyConversation: null, canSend: false });
+        recovery?.transportChanged();
         scheduler.disconnected();
     });
     socket.on("session_expired", () => {
         if (isCurrentSession(scope)) endCurrentSession("Your session expired. Sign in again to continue.");
     });
-    owned = { socket, scope, start: () => {
+    owned = { socket, scope, retry: () => { rejectedTickets = 0; scheduler.retry(); recovery?.retry(); }, invalidate: () => recovery?.invalidate(), attach: () => {
+        attachments++;
+        if (!recovery) {
+            recovery = createChatRecovery({ scope, connected: () => socket.connected,
+                eligible: () => owned?.socket === socket && permitsSocketWork(scope), register,
+                select: id => acknowledgeRoom(socket, scope, "set_active_conversation", { conversationId: id }) });
+            if (socket.connected || ["disconnected", "backoff"].includes(connectivityStore.getState().socket) || navigator.onLine === false) recovery.transportChanged();
+        }
+        return () => {
+            attachments--;
+            queueMicrotask(() => {
+                if (attachments || owned?.socket !== socket) return;
+                recovery?.dispose(); recovery = undefined;
+                connectivityStore.setState({ recovery: "idle", readyEpoch: -1, readyConversation: null, canSend: false });
+                if (socket.connected && permitsSocketWork(scope)) void acknowledgeRoom(socket, scope, "set_active_conversation", { conversationId: null }).catch(() => {});
+            });
+        };
+    }, start: () => {
         if (started || !isCurrentSession(scope)) return;
         started = true;
         for (const event of ["online", "offline", "focus"]) window.addEventListener(event, wake);
         wake();
     } };
     setSocketDisposer(() => {
+        recovery?.dispose(); recovery = undefined;
         owned = undefined;
         scheduler.dispose();
         for (const event of ["online", "offline", "focus"]) window.removeEventListener(event, wake);
@@ -183,3 +232,7 @@ export function getSocket(scope = captureSession()) {
 export function startSocket(socket: Socket) {
     if (owned?.socket === socket) owned.start();
 }
+
+export function attachChatRecovery(socket: Socket) { return owned?.socket === socket ? owned.attach() : () => {}; }
+export function retryChatRecovery() { owned?.retry(); }
+export function invalidateChatRecovery() { owned?.invalidate(); }

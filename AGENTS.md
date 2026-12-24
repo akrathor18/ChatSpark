@@ -8,7 +8,7 @@ These instructions apply to work in this repository. Treat the checked-in source
 
 1. Inspect the relevant existing components, hooks, stores, API services, backend routes/controllers/services/models, and socket handlers before proposing a change.
 2. Summarize the current behavior and identify the exact files likely to change.
-3. For non-trivial work, propose a short implementation plan and wait for approval before making broad changes.
+3. For non-trivial work, propose a short implementation plan and obtain approval for broad changes outside an already approved milestone. Proceed directly through approved phases and focused regressions without separate approval cycles.
 4. Implement only the approved scope. Do not perform unrelated refactors, rename public APIs, or change database/API contracts without explaining the impact and obtaining approval.
 5. Add or update tests when a suitable test setup exists. Do not claim tests passed unless you actually ran them.
 6. Run the most relevant available checks and report their exact results. If dependencies or environment variables are unavailable, say so.
@@ -91,6 +91,11 @@ The package manifests do not define a test script in this snapshot. Do not inven
 
 ## Scope discipline
 
+- Prioritize a functional, secure offline MVP. Reuse existing architecture, utilities, stores, services and test infrastructure. Prefer the smallest maintainable implementation that satisfies the approved scope; avoid general security audits and speculative redesigns during the milestone.
+- **Critical blockers:** stop and report confirmed authorization bypasses, cross-account private-data exposure, credential exposure, data corruption or loss, and security defects requiring substantial architectural changes.
+- **Focused regressions:** correct narrow, source-supported stale-response, optimistic rollback, request ownership, withdrawal invalidation and directly related functional defects, add regression coverage, and continue within the approved architecture. Do not continue past an unresolved privacy regression.
+- **Technical debt:** record unrelated performance, organization, existing lint warnings, speculative risks without demonstrated failure and unrelated feature improvements in `docs/TECHNICAL_DEBT.md`; continue the milestone.
+- During implementation, run affected regression tests and relevant TypeScript and lint checks. At the combined milestone boundary, run complete client/server Node suites, both production builds and standalone TypeScript checks, existing Chromium fixtures, protected-shell integration, focused ESLint and `git diff --check`. Preserve accepted security tests and assertions; report actual results.
 - Do not install dependencies unless necessary and approved for the task.
 - Do not edit generated files or lockfiles unless dependency changes require it.
 - Do not make deployment, environment, or production changes without explicit approval.

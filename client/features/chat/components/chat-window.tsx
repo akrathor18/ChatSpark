@@ -60,6 +60,8 @@ interface ChatWindowLayoutProps {
   virtuosoRef: React.RefObject<VirtuosoHandle | null>
   inputRef: React.RefObject<HTMLTextAreaElement | null>
   onSend: () => void
+  deliveryReady: boolean
+  deliveryNotice: string
   onInputChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void
   onKeyDown: (e: React.KeyboardEvent) => void
   onBack?: () => void
@@ -94,6 +96,8 @@ export function ChatWindow({
   virtuosoRef,
   inputRef,
   onSend,
+  deliveryReady,
+  deliveryNotice,
   onInputChange,
   onKeyDown,
   onBack,
@@ -271,7 +275,7 @@ export function ChatWindow({
                     onReply={onReply}
                     onCopy={onCopyMessage}
                     onInfo={onMessageInfo}
-                    onUnsend={onUnsendMessage}
+                    onUnsend={deliveryReady ? onUnsendMessage : undefined}
                     onDelete={onDeleteMessage}
                     onEditMessage={onEditMessage}
                   />
@@ -389,7 +393,8 @@ export function ChatWindow({
               </DropdownMenu>
               <Button
                 onClick={onSend}
-                disabled={!inputValue.trim()}
+                disabled={!inputValue.trim() || !deliveryReady}
+                title={deliveryReady ? "Send message" : deliveryNotice}
                 size="icon"
                 className="h-8 w-8 rounded-lg bg-primary text-primary-foreground shadow-sm shadow-primary/30 hover:bg-primary/90 hover:shadow-md transition-all duration-200 disabled:opacity-40"
               >

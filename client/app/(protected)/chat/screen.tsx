@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useCallback, useState } from "react";
+import { useMemo, useCallback, useState } from "react";
+import { useStore } from "zustand";
+import { connectivityStore } from "@/lib/connectivity";
+import { retryChatRecovery } from "@/lib/socket";
 import { ConversationList } from "@/features/chat/components/conversation-list";
 import { ChatContainer } from "@/features/chat/containers/ChatContainer";
 import { NewChatModal } from "@/features/chat/components/new-chat-modal";
@@ -13,7 +16,8 @@ import { useChatSocket } from "@/features/chat/hooks/useChatSocket";
 import { mapMessages } from "@/features/chat/utils/messageMapper";
 
 export default function ChatPage() {
-  const { user, getProfile } = useProfile();
+  const { user } = useProfile();
+  const connectivity = useStore(connectivityStore);
   const {
     conversations,
     isLoading,
@@ -29,37 +33,9 @@ export default function ChatPage() {
     blockedMe,
     blockUser,
     unblockUser,
-    fetchBlockedUsers,
   } = useConversationStore();
 
-  const { messages, fetchMessages } = useMessageStore();
-
-  useEffect(() => {
-    const initial = useConversationStore.getState().selectedConversationId;
-    if (initial) void fetchMessages(initial);
-    const unsubscribe = useConversationStore.subscribe((state, previous) => {
-      if (state.selectedConversationId && state.selectedConversationId !== previous.selectedConversationId) {
-        void fetchMessages(state.selectedConversationId);
-      }
-    });
-    return () => {
-      unsubscribe();
-      useMessageStore.getState().cancelHistory();
-    };
-  }, [fetchMessages]);
-
-  // 🔹 Fetch user
-  useEffect(() => {
-    if (!user) getProfile();
-  }, [user, getProfile]);
-
-  // 🔹 Fetch conversations + blocked users
-  useEffect(() => {
-    if (user) {
-      fetchConversations();
-      fetchBlockedUsers();
-    }
-  }, [user, fetchConversations, fetchBlockedUsers]);
+  const { messages } = useMessageStore();
 
   const CURRENT_USER_ID = user?._id || "";
 
@@ -168,13 +144,27 @@ export default function ChatPage() {
   }, [selectedConversationUser, userStatus]);
 
   // 🔹 Loading state
-  if (isLoading || !user) {
+  const deliveryReady = connectivity.browser !== "offline" && connectivity.socket === "connected" && connectivity.recovery === "synchronized" &&
+    connectivity.readyEpoch === connectivity.connectionEpoch && connectivity.readyConversation === selectedConversationId && connectivity.canSend;
+  const status = connectivity.browser === "offline" ? "Browser is offline" :
+    connectivity.recovery === "incomplete" ? "Chat refresh incomplete" :
+    connectivity.socket !== "connected" ? "Live connection unavailable" :
+    connectivity.recovery !== "synchronized" ? "Refreshing chat" : null;
+  const statusBanner = status && <div role="status" className="shrink-0 border-b bg-muted/50 px-3 py-2 text-xs text-muted-foreground flex items-center justify-between gap-3">
+    <span>{status}. {connectivity.http === "reachable" ? "Server reachable." : connectivity.http === "unavailable" ? "Server temporarily unavailable." : "Server reachability unknown."} Sending paused.</span>
+    {(connectivity.recovery === "incomplete" || connectivity.socket !== "connected") && <button type="button" className="underline shrink-0" onClick={retryChatRecovery}>Retry</button>}
+  </div>;
+
+  if (!user && (connectivity.recovery === "incomplete" || connectivity.recovery === "synchronized")) {
+    return <div className="grid h-[100dvh] place-content-center gap-3 text-center"><p>Unable to load chat.</p><button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button></div>;
+  }
+  if ((isLoading && !conversations.length) || !user) {
     return <ChatSkeleton />;
   }
 
   // 🔹 Error state
   if (error) {
-    return <div>Error: {error} <button type="button" className="underline" onClick={() => void fetchConversations().catch(() => {})}>Retry loading conversations</button></div>;
+    return <div>Error: {error} <button type="button" className="underline" onClick={retryChatRecovery}>Retry loading conversations</button></div>;
   }
 
   return (
@@ -188,6 +178,7 @@ export default function ChatPage() {
           "md:relative md:w-80 lg:w-96",
         ].join(" ")}
       >
+        {!selectedConversationId && statusBanner}
         {Object.keys(deleteIssues).length > 0 && (
           <div role="alert" className="max-h-40 overflow-y-auto border-b p-3 text-sm">
             {Object.entries(deleteIssues).map(([id, issue]) => <p key={id}>{issue}</p>)}
@@ -219,6 +210,7 @@ export default function ChatPage() {
           selectedConversationId ? "max-md:translate-x-0" : "max-md:translate-x-full",
         ].join(" ")}
       >
+        {selectedConversationId && statusBanner}
         <ChatContainer
           user={selectedUserWithStatus}
           messages={currentMessages}
@@ -231,6 +223,8 @@ export default function ChatPage() {
           onBlockUser={handleBlockUser}
           onUnblockUser={handleUnblockUser}
           newMessageTrigger={newMessageTrigger}
+          deliveryReady={deliveryReady}
+          deliveryNotice={connectivity.recovery === "synchronized" && connectivity.readyConversation === selectedConversationId && !connectivity.canSend ? "Sending is unavailable for this conversation." : "Sending is paused until chat is synchronized."}
         />
       </main>
     </div>

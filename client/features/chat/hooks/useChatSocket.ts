@@ -1,6 +1,6 @@
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 import { useEffect, useMemo, useRef } from "react";
-import { emitSocket, getSocket, startSocket } from "@/lib/socket";
+import { attachChatRecovery, canDeliver, emitSocket, getSocket, invalidateChatRecovery, startSocket } from "@/lib/socket";
 import { getMessageInfo } from "@/features/chat/services/message.service";
 import { useMessageStore, withdrawalEvictionRevision } from "@/features/chat/store/useMessageStore";
 import { useConversationStore } from "@/features/chat/store/useConversationStore";
@@ -15,20 +15,9 @@ export const useChatSocket = (
   const scope = useMemo(captureSession, []);
   const socket = getSocket(scope);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const joined = useRef<string | null>(null);
 
   useEffect(() => {
     if (!socket || !isCurrentSession(scope)) return;
-    const onConnect = () => {
-      if (!isCurrentSession(scope)) return;
-
-      const selected = useConversationStore.getState().selectedConversationId;
-      if (selected && emitSocket(socket, scope, "join_conversation", selected)) {
-        joined.current = selected;
-        emitSocket(socket, scope, "mark_read", { conversationId: selected });
-      }
-    };
-
     let listening = true;
     const onReceiveMessage = async (message: any) => {
       if (!isCurrentSession(scope)) return;
@@ -45,7 +34,7 @@ export const useChatSocket = (
         } catch { return; }
       }
       const sendId = (message.senderId?._id ?? message.senderId)?.toString();
-      const currentUserId = userId?.toString();
+      const currentUserId = scope?.accountId;
 
       // Ensure message IDs are clean strings before store update
       const cleanMessage = {
@@ -54,9 +43,13 @@ export const useChatSocket = (
         senderId: sendId,
       };
 
+      const duplicate = useMessageStore.getState().messages[convId]?.some(row => row._id === message._id);
       useMessageStore.getState().addMessage(cleanMessage);
       const stored = useMessageStore.getState().messages[convId]?.find(row => row._id === message._id);
-      useConversationStore.getState().updateConversationFromMessage(stored ?? cleanMessage);
+      if (duplicate || !stored) return;
+      const knownConversation = useConversationStore.getState().conversations.some(row => row.conversationId === convId);
+      useConversationStore.getState().updateConversationFromMessage(stored, true);
+      if (!knownConversation) invalidateChatRecovery();
 
       // Notify the container to scroll when a message arrives for the active chat
       const selectedId = useConversationStore.getState().selectedConversationId;
@@ -64,7 +57,8 @@ export const useChatSocket = (
         onNewMessage?.();
       }
 
-      if (conversationId?.toString() === convId && currentUserId !== sendId) {
+      if (selectedId === convId && currentUserId !== sendId && canDeliver(socket, scope, convId)) {
+        void useConversationStore.getState().markAsRead(convId);
         emitSocket(socket, scope, "mark_read", { conversationId: convId });
       }
 
@@ -133,7 +127,6 @@ export const useChatSocket = (
 
     const onDisconnect = () => {
       if (!isCurrentSession(scope)) return;
-      joined.current = null;
       if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = null;
       useConversationStore.getState().resetOnlineUsers();
@@ -158,12 +151,12 @@ export const useChatSocket = (
     const onChatRestored = ({ conversationId: convId }: any) => {
       if (!isCurrentSession(scope)) return;
       // Re-fetch conversations so the restored chat appears in sidebar
-      useConversationStore.getState().fetchConversations();
+      invalidateChatRecovery();
     };
 
     const onUserBlocked = ({ blockerId, targetId }: any) => {
       if (!isCurrentSession(scope)) return;
-      const currentUserId = userId?.toString();
+      const currentUserId = scope?.accountId;
       if (blockerId === currentUserId) {
         // I blocked someone
         useConversationStore.getState().addBlockedByMe(targetId);
@@ -175,7 +168,7 @@ export const useChatSocket = (
 
     const onUserUnblocked = ({ blockerId, targetId }: any) => {
       if (!isCurrentSession(scope)) return;
-      const currentUserId = userId?.toString();
+      const currentUserId = scope?.accountId;
       if (blockerId === currentUserId) {
         // I unblocked someone
         useConversationStore.getState().removeBlockedByMe(targetId);
@@ -211,10 +204,10 @@ export const useChatSocket = (
         isEdited: message.isEdited,
         editedAt: message.editedAt,
       });
+      invalidateChatRecovery();
     };
 
     // REGISTER EVENTS
-    socket.on("connect", onConnect);
     socket.on("receive_message", onReceiveMessage);
     socket.on("messages_read", onMessagesRead);
     socket.on("message_failed", onMessageFailed);
@@ -233,6 +226,7 @@ export const useChatSocket = (
     socket.on("message_unsent", onMessageUnsent);
     socket.on("message_edited", onMessageEdited);
 
+    const detachRecovery = attachChatRecovery(socket);
     startSocket(socket);
 
     const stopTimer = () => {
@@ -244,7 +238,7 @@ export const useChatSocket = (
       scope?.signal.removeEventListener("abort", stopTimer);
       stopTimer();
       listening = false;
-      socket.off("connect", onConnect);
+      detachRecovery();
       socket.off("receive_message", onReceiveMessage);
       socket.off("messages_read", onMessagesRead);
       socket.off("message_failed", onMessageFailed);
@@ -265,14 +259,7 @@ export const useChatSocket = (
       socket.off("message_edited", onMessageEdited);
     };
 
-  }, [conversationId, userId, socket, scope, onNewMessage]);
-
-  useEffect(() => {
-    if (conversationId && joined.current !== conversationId && emitSocket(socket, scope, "join_conversation", conversationId)) {
-      joined.current = conversationId;
-      emitSocket(socket, scope, "mark_read", { conversationId });
-    }
-  }, [conversationId, socket, scope]);
+  }, [socket, scope, onNewMessage]);
 
   const sendMessage = (content: string, replyToId?: string) => {
     if (!socket || !isCurrentSession(scope) || !conversationId || !userId) return false;
@@ -280,7 +267,7 @@ export const useChatSocket = (
     const convId = conversationId.toString();
     const currentUserId = userId.toString();
     const { selectedConversationId, replyingTo } = useConversationStore.getState();
-    if (selectedConversationId !== convId) return false;
+    if (selectedConversationId !== convId || !canDeliver(socket, scope, convId)) return false;
     const reply = replyToId && useMessageStore.getState().messages[convId]?.find(row => row._id === replyToId);
     if (replyToId && (replyingTo?.conversationId !== convId || replyingTo.messageId !== replyToId || !reply || reply.isUnsent)) return false;
     const optimisticReplyTo = reply ? {

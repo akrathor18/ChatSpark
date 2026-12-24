@@ -34,6 +34,27 @@ export async function canonicalPreviews(conversations: { _id: mongoose.Types.Obj
   return previews;
 }
 
+// Membership is checked independently of the paginated sidebar. Soft deletion
+// affects sidebar visibility, while history and room access retain membership semantics.
+export async function getConversationDescriptorService(conversationId: string, viewer: string) {
+  const conversation = await requireConversationAccess(conversationId, viewer);
+  const [members, viewerVisible, previews, membership] = await Promise.all([
+    ConversationMember.find({ conversationId: conversation._id, userId: { $ne: viewer } })
+      .populate("userId", "name username avatar lastSeen privacySettings.showOnlineStatus").lean(),
+    viewerAllowsPresence(viewer), canonicalPreviews([conversation], viewer),
+    ConversationMember.findOne({ conversationId: conversation._id, userId: viewer }).select("lastReadAt").lean(),
+  ]);
+  if (!membership) throw new AppError("Conversation not found", 404);
+  const participants = members.map(member => toConversationParticipant(member.userId, viewerVisible));
+  const policies = await Promise.all(members.map(member => isBlockedService(viewer, String((member.userId as any)?._id ?? member.userId))));
+  const canSend = members.length > 0 && participants.every(Boolean) && policies.every(policy => !policy.blockedByA && !policy.blockedByB);
+  const preview = previews.get(String(conversation._id));
+  return { conversationId: conversation._id, type: conversation.type,
+    user: conversation.type === "direct" ? participants[0] ?? null : participants,
+    lastMessage: preview ?? null, lastMessageId: preview !== undefined ? conversation.lastMessageId : null,
+    lastMessageAt: conversation.lastMessageAt, canSend };
+}
+
 export const createConversationService = async (
   currentUserId: string,
   userId: string
@@ -226,6 +247,7 @@ export const getUserConversationsService = async (userId: string, page = 1, limi
       ? memberMap[conv._id.toString()]?.[0] ?? null
       : memberMap[conv._id.toString()] ?? [],
     lastMessage: previews.get(String(conv._id)) ?? null,
+    lastMessageId: previews.has(String(conv._id)) ? conv.lastMessageId : null,
     lastMessageAt: conv.lastMessageAt,
     unreadCount: unreadMap[conv._id.toString()] || 0
   }));

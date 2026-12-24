@@ -62,5 +62,15 @@ export function createReconnectScheduler(options: Options) {
         wake();
     }
 
-    return { wake, pause, dispose, disconnected };
+    function retry() {
+        if (options.signal.aborted) return;
+        if (stopped) {
+            stopped = false;
+            failures = 0;
+            options.signal.addEventListener("abort", dispose, { once: true });
+        }
+        wake();
+    }
+
+    return { wake, pause, dispose, disconnected, retry };
 }

@@ -157,6 +157,7 @@ export const MessageContextMenu = memo(({
                 <DropdownMenuItem
                   key={action.key}
                   onClick={action.onClick}
+                  disabled={action.key === "unsend" && !onUnsend}
                   className={cn(
                     "cursor-pointer gap-2.5 rounded-lg text-[13px] font-medium transition-colors",
                     action.destructive
@@ -208,6 +209,7 @@ export const MessageContextMenu = memo(({
                 {actions.map((action) => (
                   <button
                     key={action.key}
+                    disabled={action.key === "unsend" && !onUnsend}
                     onClick={() => {
                       setIsMobileMenuOpen(false)
                       action.onClick()

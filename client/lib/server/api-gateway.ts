@@ -18,7 +18,7 @@ const routes: [RegExp, string[]][] = [
     [/^users\/(profile|profile-pic)$/, ["DELETE"]],
     [/^conversations$/, ["GET", "POST"]],
     [/^conversations\/[\w-]+\/read$/i, ["PATCH"]],
-    [/^conversations\/[\w-]+$/i, ["DELETE"]],
+    [/^conversations\/[\w-]+$/i, ["GET", "DELETE"]],
     [/^messages$/, ["POST"]],
     [/^messages\/[\w-]+(\/info)?$/i, ["GET"]],
     [/^messages\/[\w-]+\/(unsend|delete-for-me|edit)$/i, ["PATCH"]],

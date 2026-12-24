@@ -467,6 +467,29 @@ test("conversation responses apply bilateral presence privacy and omit unknown s
   assert.equal(summary.user.lastSeen, undefined);
 });
 
+test("selected descriptor independently authorizes membership and shares preview, presence and send policy", async () => {
+  const { getConversationDescriptorService } = await import("../dist/services/conversation.service.js");
+  conversations[0].type = "direct";
+  conversations[0].lastMessageId = localMessage;
+  users[1].lastSeen = new Date("2026-12-01T12:00:00Z");
+  await assert.rejects(getConversationDescriptorService(ids.chat, ids.outsider), { statusCode: 404 });
+  await assert.rejects(getConversationDescriptorService("invalid", ids.alice), { statusCode: 400 });
+  const visible = await getConversationDescriptorService(ids.chat, ids.alice);
+  assert.equal(String(visible.user._id), ids.bob);
+  assert.equal(visible.lastMessage, "fixture message");
+  assert.equal(visible.canSend, true);
+  assert.ok(visible.user.lastSeen);
+  users[1].privacySettings.showOnlineStatus = false;
+  users[1].blockedUsers.push(alice);
+  messages[0].deletedFor.push(alice);
+  const hidden = await getConversationDescriptorService(ids.chat, ids.alice);
+  assert.equal(hidden.user.lastSeen, undefined);
+  assert.equal(hidden.lastMessage, null);
+  assert.equal(hidden.lastMessageId, null);
+  assert.equal(hidden.canSend, false);
+  assert.doesNotMatch(JSON.stringify(hidden), /privacySettings|blockedUsers|deletedFor|cipherText/);
+});
+
 test("registration and presence snapshots fail closed for missing settings and require reciprocal opt-in", async () => {
   const members = [true, false, undefined].map(showOnlineStatus => ({ _id: new Types.ObjectId(),
     privacySettings: showOnlineStatus === undefined ? undefined : { showOnlineStatus } }));
