@@ -44,6 +44,8 @@ Shared concerns include:
 
 The browser session coordinator remains the authority. Each operation requires the current verified account, issuance, document generation, signal and durable transition eligibility. IndexedDB records use the account and the opaque local transition UUID as a partition key. Session termination aborts in-flight operations and a second ownership check discards stale results. Once a logout, account deletion or a credential replacement retires the current transition, the coordinator requests cleanup of that partition. A delayed cleanup targets only that transition. Initialization also removes older partitions for the verified account. Local durable denial is independent of the cleanup result.
 
+When a cleanup is interrupted, the next document can resume it from an opaque localStorage transition marker. The cleanup checks that the marker's transition is no longer the browser's current transition or has been specifically denied. It rechecks before deleting matching IndexedDB rows and removes the marker after commit.
+
 ## Frontend API errors
 
 The shared Axios client unwraps successful responses to `response.data` and normalizes failures to `ApiError`. Its fields are `message`, `kind`, optional `status` and `backendCode`, optional `retryAfterMs`, and `transient`. Use `isApiError` to narrow an unknown catch value and `getApiErrorMessage` when writing user-facing string state. Rethrow the same error when the caller needs its metadata.

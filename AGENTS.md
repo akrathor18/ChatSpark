@@ -147,3 +147,21 @@ Do not mark a feature as tested, completed, committed, or deployed unless that s
 MEMORY.md provides working context. It does not replace source code, architectural documentation, CHANGELOG.md, or explicit user instructions.
 
 If MEMORY.md conflicts with the current source code, investigate the discrepancy before proceeding.
+
+
+## Implementation Simplicity Policy
+
+Use Ponytail principles to reduce unnecessary complexity and development overhead.
+
+- Prefer the smallest complete and maintainable implementation.
+- Reuse existing utilities, services, stores, and infrastructure.
+- Prefer native platform capabilities over additional dependencies.
+- Avoid speculative abstractions and unrelated refactoring.
+- Follow the project's risk-based testing policy.
+- Do not introduce features outside the requested scope.
+- Prioritize readable code over minimizing line count.
+- Never omit required functionality merely to reduce implementation effort.
+
+Existing project requirements for security, authorization, privacy, account isolation, data integrity, and offline synchronization take precedence over Ponytail optimization preferences.
+
+Do not replace or weaken existing architectural decisions without explicit approval.

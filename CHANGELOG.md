@@ -23,6 +23,7 @@ in this file.
 - Debounce username availability checks and cancel superseded requests in profile and onboarding.
 
 ### Security
+- Resume interrupted IndexedDB cleanup after reload while protecting the currently eligible session partition.
 - Reconcile failed Delete Chat operations through an authorized list read, preserving withdrawal observations and concurrent conversation updates instead of restoring captured sidebar plaintext.
 - Enforce presence privacy in conversation and public-profile responses, and clear retained timestamps when authoritative participant data omits them.
 - Bind Message Info requests and their rendered results to the current conversation, message, opening and session.

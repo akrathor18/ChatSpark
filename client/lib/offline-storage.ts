@@ -169,25 +169,32 @@ export function writeOfflineMetadata(scope: SessionScope, mutations: readonly Mu
     });
 }
 
-// This capability is cleanup-only and can run after the owning session has been locked.
-export async function clearOfflinePartition({ accountId, transitionId }: OfflinePartition): Promise<StorageResult<void>> {
+async function clearOfflineRows(transitionId: string, accountId?: string, canPurge?: () => boolean): Promise<StorageResult<void>> {
     let database: IDBDatabase | undefined;
     let transaction: IDBTransaction | undefined;
     let done: Promise<void> | undefined;
     try {
-        if (!mongoId(accountId) || !uuid(transitionId)) return storageFailed;
+        if (!uuid(transitionId) || (accountId !== undefined && !mongoId(accountId))) return storageFailed;
         database = await openDatabase();
+        if (canPurge && !canPurge()) return storageFailed;
         transaction = database.transaction([...stores], "readwrite");
         done = transactionDone(transaction);
         for (const name of stores) {
             const store = transaction.objectStore(name);
-            const request = store.index("partition").openKeyCursor([accountId, transitionId]);
+            const request = accountId === undefined
+                ? store.index("partition").openKeyCursor()
+                : store.index("partition").openKeyCursor([accountId, transitionId]);
             request.onsuccess = () => {
                 const cursor = request.result;
-                if (cursor) {
+                if (!cursor) return;
+                if ((cursor.primaryKey as string[])[1] === transitionId) {
+                    if (canPurge && !canPurge()) {
+                        transaction?.abort();
+                        return;
+                    }
                     store.delete(cursor.primaryKey);
-                    cursor.continue();
                 }
+                cursor.continue();
             };
         }
         await done;
@@ -199,4 +206,13 @@ export async function clearOfflinePartition({ accountId, transitionId }: Offline
     } finally {
         database?.close();
     }
+}
+
+// Cleanup capabilities can run after the owning session has been locked.
+export function clearOfflinePartition({ accountId, transitionId }: OfflinePartition) {
+    return clearOfflineRows(transitionId, accountId);
+}
+
+export function clearRetiredOfflineTransition(transitionId: string, canPurge: () => boolean) {
+    return clearOfflineRows(transitionId, undefined, canPurge);
 }

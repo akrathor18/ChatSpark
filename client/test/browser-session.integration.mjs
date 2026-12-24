@@ -289,6 +289,30 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
         assert.equal(await first('session.getState().status'), "active");
         assert.ok((await first('readOfflineStore("conversations")')).every(row => row.id !== rolledBackId));
     });
+    await t.test("a restarted document finishes a previously interrupted purge", async () => {
+        const retiredTransition = crypto.randomUUID();
+        const eligibleTransition = await first('session.getState().verifiedTransition');
+        const marker = "chatspark.session.v1.offline-purge." + retiredTransition;
+        const prepared = "chatspark.session.v1.offline-purge." + eligibleTransition;
+        await first(`readOfflineStore("conversations", {
+            accountId: "${accountId}", transitionId: "${retiredTransition}", id: "${conversationId}", updatedAt: 9,
+        })`);
+        for (const tab of [first, peer]) {
+            await tab(`indexedDB.open = () => { throw new DOMException("Fixture denial", "SecurityError"); }; true`);
+        }
+        await first(`localStorage.setItem("${marker}", "1"); localStorage.setItem("${prepared}", "1"); adapter.reconcile()`);
+        assert.equal(await first(`localStorage.getItem("${marker}")`), "1");
+        await first.reload();
+        await until(() => first('session.getState().status === "active"'));
+        await until(() => first(`localStorage.getItem("${marker}") === null`));
+        const rows = await first('readOfflineStore("conversations")');
+        assert.ok(rows.some(row => row.transitionId === eligibleTransition));
+        assert.ok(rows.some(row => row.transitionId === foreignTransition));
+        assert.ok(rows.every(row => row.transitionId !== retiredTransition));
+        assert.equal(await first(`localStorage.getItem("${prepared}")`), "1");
+        await peer.reload();
+        await until(() => peer('session.getState().status === "active"'));
+    });
     await peer("window.oldScope = sessionModule.captureSession(); true");
     await peer("window.oldSignal = session.getState().controller.signal; true");
     await first.offline(true);

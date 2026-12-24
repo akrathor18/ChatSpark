@@ -1,6 +1,6 @@
 import { uuid } from "./transition-id";
 import { captureSession, isCurrentSession, sessionStore, terminateSession, type SessionScope } from "./session";
-import { clearOfflinePartition, type OfflinePartition } from "./offline-storage";
+import { clearOfflinePartition, clearRetiredOfflineTransition, type OfflinePartition } from "./offline-storage";
 import { commitEligible, denials, eligible, invalidateHead, namespace, ownsPending, positive,
     publishDenial, readHead, retire, writeRecord, type Operation, type RecordState } from "./transition-record";
 
@@ -9,6 +9,8 @@ const storageNotice = "This tab is locked. The browser could not save session st
 const busyNotice = "Another sign-in operation is pending. Sign in again to start a new attempt.";
 const lockName = namespace + "credentials";
 const oauthKey = namespace + "oauth-return";
+const offlinePurgePrefix = namespace + "offline-purge.";
+const activeOfflinePurges = new Set<string>();
 let channel: BroadcastChannel | undefined;
 let verification: AbortController | undefined;
 let verifyingId: string | undefined;
@@ -18,10 +20,44 @@ let attached = false;
 let documentEpoch = 0;
 let offlineOwner: OfflinePartition | undefined;
 
+function rememberOfflinePurge(transitionId: string | undefined) {
+    if (!uuid(transitionId)) return;
+    try { localStorage.setItem(offlinePurgePrefix + transitionId, "1"); }
+    catch { /* Storage failure never prevents the durable logout attempt. */ }
+}
+
+function resumeOfflinePurges() {
+    try {
+        for (let index = 0; index < localStorage.length; index++) {
+            const key = localStorage.key(index);
+            if (!key?.startsWith(offlinePurgePrefix)) continue;
+            const transitionId = key.slice(offlinePurgePrefix.length);
+            if (!uuid(transitionId) || localStorage.getItem(key) !== "1" || activeOfflinePurges.has(key)) continue;
+            // A marker can outlive a crash before denial. A pending global
+            // denial alone leaves the current transition protected from purge.
+            const canPurge = () => {
+                try {
+                    return readHead()?.id !== transitionId ||
+                        denials(transitionId).some(denyKey => localStorage.getItem(denyKey) === transitionId);
+                } catch { return false; }
+            };
+            if (!canPurge()) continue;
+            activeOfflinePurges.add(key);
+            void clearRetiredOfflineTransition(transitionId, canPurge).then(result => {
+                try {
+                    if (result.ok && localStorage.getItem(key) === "1") localStorage.removeItem(key);
+                } catch { /* A committed purge can be retried idempotently. */ }
+                finally { activeOfflinePurges.delete(key); }
+            });
+        }
+    } catch { /* Session coordination handles durable storage errors independently. */ }
+}
+
 function retireOfflineStorage(next?: OfflinePartition) {
     const previous = offlineOwner;
     if (!previous || (previous.transitionId === next?.transitionId && previous.accountId === next.accountId)) return;
     offlineOwner = undefined;
+    if (previous.transitionId !== next?.transitionId) rememberOfflinePurge(previous.transitionId);
     void clearOfflinePartition(previous);
 }
 
@@ -42,8 +78,10 @@ function storageFailure(id: string) {
     let signalId = id;
     try {
         if (!uuid(signalId)) signalId = crypto.randomUUID();
+        rememberOfflinePurge(offlineOwner?.transitionId);
         publishDenial(crypto.randomUUID(), uuid(id) ? id : "1");
         retireOfflineStorage();
+        resumeOfflinePurges();
         lock("This browser is locked. Session storage could not be verified. Sign in explicitly to continue.");
     } catch {
         lock(storageNotice);
@@ -86,8 +124,10 @@ function denyVerified(id: string) {
     try {
         if (readHead()?.id !== id) return;
         // A delayed failure cannot deny a later credential transition.
+        rememberOfflinePurge(id);
         publishDenial(crypto.randomUUID(), id);
         retireOfflineStorage();
+        resumeOfflinePurges();
         notify(id);
     } catch { storageFailure(id); }
 }
@@ -106,6 +146,7 @@ export async function reconcile(force = false) {
     try {
         const record = eligible();
         if (offlineOwner && record?.id !== offlineOwner.transitionId) retireOfflineStorage();
+        resumeOfflinePurges();
         if (document.visibilityState === "hidden") return;
         if (!record || blockedId === record.id || !navigator.locks) {
             lock(lockedNotice(readHead()));
@@ -224,6 +265,7 @@ export async function credentialOperation(op: Operation,
             sessionStore.setState({ notice: signInNotice });
             return false;
         }
+        if (head?.phase === "eligible") rememberOfflinePurge(head.id);
         publishDenial(id, positive(op) ? "1" : head?.id);
         persisted = true;
         retireOfflineStorage();
@@ -249,6 +291,7 @@ export async function credentialOperation(op: Operation,
                 writeRecord(record);
                 retire(prior);
             });
+            resumeOfflinePurges();
             if (!ownsPending(id)) throw Error(busyNotice);
             if (!positive(op) && (!scope || previous !== head?.id || head?.phase !== "eligible")) throw Error(signInNotice);
             if (op === "google" || op === "github") sessionStorage.setItem(oauthKey, id);
@@ -287,6 +330,7 @@ export async function credentialOperation(op: Operation,
         return false;
     } finally {
         sessionStore.setState({ transition: false });
+        resumeOfflinePurges();
     }
 }
 

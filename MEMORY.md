@@ -1,6 +1,13 @@
 # ChatSpark project memory
 
-## Current milestone — Phase 3 and Phase 4
+## Current milestone — Phase 5 private chat cache
+
+- The Phase 3 and Phase 4 baseline is committed separately as `4d56e24` and `ee1ff6a`. The final tree matches the original combined commit `15b89a8`, retained on a local backup branch.
+- Phase 5 follows the offline caching scope. The checked-in policy requires an approved private-cache authorization and retention design, explicit opt-in, and interrupted cleanup handling before private writes are enabled. See `docs/OFFLINE_PROGRESS.md`.
+- Interrupted IndexedDB cleanup now survives a document restart through an opaque transition marker. The Chromium regression verified that cleanup resumes after storage becomes available and preserves both the eligible transition and an unrelated partition. Private-content cache activation remains pending the offline access policy.
+- Production deployment remains blocked on a populated-collection run of the message idempotency index on a representative disposable MongoDB replica set.
+
+## Phase 3 and Phase 4 acceptance
 
 - Phase 2D.3 authoritative recovery and Phase 2D.4 delivery readiness at `bb686b1` were verified before implementation. Baseline checks passed for 71 client and 31 server Node tests, both production builds and standalone TypeScript checks, focused lint with one existing warning, Chromium cross-tab 1/1, Chromium history 6/6 and the protected shell 1/1. All five history runs kept message 52 within 0.75 px of its original position.
 - Phase 3 adds UUID-keyed sending, sender-only canonical duplicate confirmation and reconciliation through socket delivery and authoritative history. Keyed inserts and summary updates share a majority-write MongoDB transaction. The partial unique index requires explicit provisioning on a transaction-capable deployment. Older clients remain compatible. Review the rollout in `docs/DATABASE_SCHEMA.md` before deploying.
