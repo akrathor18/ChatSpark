@@ -2,6 +2,7 @@ import rateLimit from "express-rate-limit";
 import authMiddleware from "../middlewares/auth.middleware.js";
 import { AppError } from "../utils/AppError.js";
 import { issueSocketTicket } from "../services/socketTicket.service.js";
+import { getOutboxKey } from "../controllers/outbox.controller.js";
 import { requireOAuthExchangeCaller } from "../middlewares/oauthExchange.middleware.js";
 import { register, login, logout, oauthLogin, forgotPassword, resetPassword } from '../controllers/auth.controller.js';
 import { Router } from "express";
@@ -18,6 +19,13 @@ const router = Router();
 router.post("/register",              registerLimiter,      register);
 router.post("/login",                 loginLimiter,         login);
 router.post("/logout", authMiddleware, logout);
+router.post("/outbox-key", authMiddleware, rateLimit({
+  windowMs: 60_000,
+  limit: 12,
+  keyGenerator: req => (req as typeof req & { user: { id: string } }).user.id,
+  standardHeaders: true,
+  legacyHeaders: false,
+}), getOutboxKey);
 router.post("/oauth",                 requireOAuthExchangeCaller, generalApiLimiter, oauthLimiter, oauthLogin);
 router.post("/forgot-password",       passwordResetLimiter, forgotPassword);
 router.post("/reset-password/:token", passwordResetLimiter, resetPassword);

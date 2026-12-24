@@ -6,7 +6,7 @@
 | Phase 3 | Implemented in `4d56e24`. Stable keyed sends, canonical confirmation and atomic summary writes. |
 | Phase 4 | Implemented in `ee1ff6a`. Session-owned IndexedDB, version 1 metadata schema and partition cleanup. |
 | Phase 5 | Implemented and verified locally. Encrypted read-only chat snapshots and interrupted cleanup. |
-| Phase 6 | Future milestone. Durable message delivery with the existing idempotency key. |
+| Phase 6 | Implemented; focused and comprehensive verification status recorded below. |
 | Phase 7 | Future milestone. Automatic synchronization. |
 
 ## Phase 5 scope
@@ -16,6 +16,21 @@ Phase 5 implements the approved [private cache policy](DECISIONS.md#local-browse
 The browser records an opaque purge marker before retiring a known transition. It retries marked cleanup after reload or a later session reconciliation. A marker alone cannot authorize deleting the current partition. Cleanup requires targeted durable denial or evidence that the browser has moved past that transition. One IndexedDB transaction clears the marked rows across the stores. Storage failure leaves the marker for another attempt without delaying logout.
 
 Final verification passed for 74 client and 38 server Node tests, both production builds, standalone TypeScript, focused ESLint, the protected-shell integration, Chromium cross-tab and IndexedDB checks (8/8), Chromium history and snapshot checks (6/6), and `git diff --check`. Chromium verified opt-in, encrypted storage, the 24-hour cutoff, cross-tab invalidation, withdrawal reconciliation and concealment after session denial. Focused ESLint reported seven existing warnings and no errors.
+
+## Phase 6 durable message delivery
+
+The outbox has a separate server-protected HKDF key. It is recoverable only online with the exact verified account, credential issuance and eligible browser transition. Key bytes remain in browser memory. IndexedDB stores authenticated ciphertext plus bounded queue metadata and uses strict read/write transaction durability. The key expires with the issuing credential; online logout retires its server scope before cookie clearing. Local logout/replacement immediately fences the partition. Expired, denied or unrecoverable items are clearly marked and ciphertext is cleared when recovery is no longer allowed. [Storage policy](DECISIONS.md#phase-6-outbox-key-decision)
+
+Implemented contract:
+
+1. The composer persists `queued` before clearing its draft; storage errors retain the draft. Existing stable `clientMessageId` survives retries and ambiguous confirmations.
+2. A per-transition Web Lock prevents cross-tab duplicate processing. Delivery rechecks local session ownership before every step and server-side auth, membership, blocking, conversation deletion and reply visibility before persistence.
+3. The worker writes `sending`, replays through `/messages/outbox`, then confirms from the canonical viewer-specific HTTP response and clears ciphertext on success. Only first persistence broadcasts. Retryable/ambiguous failures use bounded backoff; stale sessions cannot replay.
+4. The separate message composer is available for a previously authorized target during the live-document offline snapshot state only after the outbox key is provisioned. Snapshot content remains read-only and uses its original independent ephemeral key.
+
+Server deployment must set `OUTBOX_KEY_SECRET` to a stable random 32-byte hex value and provision the `OutboxSession.expiresAt_1` TTL index before enabling the feature. Back up the secret via existing server-secret controls; never put it in client configuration or MongoDB. Rotating or losing it before queue expiry makes pending entries unrecoverable. Runtime authorization also checks credential expiration directly. No production configuration or index was changed. The separate populated-collection message idempotency index verification remains a production blocker.
+
+Verification passed: 75/75 client Node tests and 42/42 server Node tests; client production build and standalone TypeScript; server production build; focused ESLint on modified application files (0 errors, 6 existing warnings); Chromium browser-session/IndexedDB/history/outbox fixtures (14/14); built protected-shell integration (1/1); and `git diff --check`. Chromium covered session replacement, interrupted cleanup, storage unavailability, version upgrades, encrypted enqueue, replay after reconnect, stable client ID and ciphertext cleanup. The repository-wide lint attempt was stopped before completion and is not counted as passed; the production build's lint/type phase completed with the existing unused import and disable-directive warnings. Earlier Phase 5 checks were not repeated except where Phase 6 changed the related fixture.
 
 ## Unresolved production deployment blocker
 

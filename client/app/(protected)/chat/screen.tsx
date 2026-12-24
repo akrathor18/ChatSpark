@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useCallback, useEffect, useState } from "react";
+import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { connectivityStore } from "@/lib/connectivity";
 import { retryChatRecovery } from "@/lib/socket";
@@ -17,11 +17,21 @@ import { mapMessages } from "@/features/chat/utils/messageMapper";
 import { canDisplaySnapshot, discardOfflineSnapshot, offlineSnapshotStore, openOfflineSnapshot,
   saveOfflineSnapshot, snapshotOffline } from "@/features/chat/services/offlineSnapshot";
 import { useAuthStore } from "@/store/useAuthStore";
+import { captureSession } from "@/lib/session";
+import { MessageOutbox } from "@/features/chat/components/message-outbox";
+import { enqueueOutboxMessage, outboxStore, startOutbox } from "@/features/chat/services/outbox";
+import { createMessageSubmission, type MessageSubmission } from "@/features/chat/utils/messageSubmission";
 
 export default function ChatPage() {
   const { user } = useProfile();
   const connectivity = useStore(connectivityStore);
   const snapshot = useStore(offlineSnapshotStore);
+  const lastDeliveryTarget = useRef<{ id: string; label: string } | null>(null);
+  const pendingSubmission = useRef<MessageSubmission | null>(null);
+  useEffect(() => {
+    const scope = captureSession();
+    if (scope) return startOutbox(scope);
+  }, []);
   const offline = snapshotOffline();
   useEffect(() => {
     if (offline && snapshot.status === "saved") void openOfflineSnapshot();
@@ -44,6 +54,8 @@ export default function ChatPage() {
   } = useConversationStore();
 
   const { messages } = useMessageStore();
+  const deliveryReady = connectivity.browser !== "offline" && connectivity.socket === "connected" && connectivity.recovery === "synchronized" &&
+    connectivity.readyEpoch === connectivity.connectionEpoch && connectivity.readyConversation === selectedConversationId && connectivity.canSend;
 
   const CURRENT_USER_ID = user?._id || "";
 
@@ -68,9 +80,20 @@ export default function ChatPage() {
     setSelectedConversationId(null);
   }, [setSelectedConversationId]);
 
-  const handleSendMessage = useCallback((content: string, replyToId?: string) => {
-    return sendMessage(content, replyToId);
-  }, [sendMessage]);
+  const handleSendMessage = useCallback(async (content: string, replyToId?: string) => {
+    // Keep the synchronized live socket's optimistic reconciliation path unchanged.
+    if (deliveryReady || !outboxStore.getState().ready) return sendMessage(content, replyToId);
+    if (!selectedConversationId) return false;
+    const id = selectedConversationId;
+    const previous = pendingSubmission.current;
+    const submission = previous?.conversationId === id && previous.content === content && previous.replyTo === replyToId
+      ? previous : createMessageSubmission(id, content, replyToId);
+    pendingSubmission.current = submission;
+    const accepted = await enqueueOutboxMessage(submission, () =>
+      useConversationStore.getState().selectedConversationId === id);
+    if (accepted) pendingSubmission.current = null;
+    return accepted;
+  }, [deliveryReady, sendMessage, selectedConversationId]);
 
   const handleTyping = useCallback(() => {
     startTyping();
@@ -152,8 +175,11 @@ export default function ChatPage() {
   }, [selectedConversationUser, userStatus]);
 
   // 🔹 Loading state
-  const deliveryReady = connectivity.browser !== "offline" && connectivity.socket === "connected" && connectivity.recovery === "synchronized" &&
-    connectivity.readyEpoch === connectivity.connectionEpoch && connectivity.readyConversation === selectedConversationId && connectivity.canSend;
+  useEffect(() => {
+    if (deliveryReady && selectedConversationId && selectedUserWithStatus?.name) {
+      lastDeliveryTarget.current = { id: selectedConversationId, label: selectedUserWithStatus.name };
+    }
+  }, [deliveryReady, selectedConversationId, selectedUserWithStatus?.name]);
   const status = connectivity.browser === "offline" ? "Browser is offline" :
     connectivity.recovery === "incomplete" ? "Chat refresh incomplete" :
     connectivity.socket !== "connected" ? "Live connection unavailable" :
@@ -186,6 +212,7 @@ export default function ChatPage() {
             </li>)}
           </ul>
         ) : <p>{rows ? "This snapshot has no messages." : "No authorized snapshot is available."}</p>)}
+        <MessageOutbox offlineTarget={offline && lastDeliveryTarget.current?.id === selectedConversationId ? lastDeliveryTarget.current : null} />
       </main>
     );
   }
@@ -246,6 +273,7 @@ export default function ChatPage() {
         ].join(" ")}
       >
         {selectedConversationId && statusBanner}
+        <MessageOutbox />
         {selectedConversationId && connectivity.recovery === "synchronized" &&
           connectivity.readyConversation === selectedConversationId && (
           <div className="flex items-center gap-3 border-b px-3 py-2 text-sm">

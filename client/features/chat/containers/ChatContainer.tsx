@@ -47,7 +47,7 @@ export interface ChatUser {
 interface ChatContainerProps {
     user: ChatUser | null
     messages: Message[]
-    onSendMessage: (content: string, replyToId?: string) => boolean
+    onSendMessage: (content: string, replyToId?: string) => Promise<boolean>
     deliveryReady: boolean
     deliveryNotice: string
     onTyping?: () => void
@@ -156,15 +156,21 @@ export function ChatContainer({
         }
     }, [selectedConversationId, fetchOlderMessages]);
 
-    const handleSend = useCallback(() => {
+    const submitting = useRef(false);
+    const handleSend = useCallback(async () => {
         if (!inputValue.trim()) return
-        if (replyingTo && !replyMessage) return
+        if (submitting.current || (replyingTo && !replyMessage)) return
+        const scope = captureSession()
+        submitting.current = true
+        try {
+            if (!await onSendMessage(inputValue.trim(), replyMessage?.id)) return
+        } finally { submitting.current = false }
+        if (!isCurrentSession(scope) || useConversationStore.getState().selectedConversationId !== selectedConversationId) return
 
-        if (!onSendMessage(inputValue.trim(), replyMessage?.id)) return
-        setInputValue("")
+        setInputValue(value => value === inputValue ? "" : value)
 
         // Clear reply state after sending
-        if (replyingTo) setReplyingTo(null)
+        if (replyingTo && useConversationStore.getState().replyingTo === replyingTo) setReplyingTo(null)
 
         // Scroll to the newly-added optimistic message.
         // requestAnimationFrame waits for the React paint so Virtuoso has
@@ -175,7 +181,7 @@ export function ChatContainer({
             inputRef.current.style.height = "auto"
             inputRef.current.focus()
         }
-    }, [inputValue, replyingTo, replyMessage, onSendMessage, setReplyingTo, scrollToBottom])
+    }, [inputValue, replyingTo, replyMessage, onSendMessage, selectedConversationId, setReplyingTo, scrollToBottom])
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
         if (e.key === "Enter" && !e.shiftKey) {

@@ -1,4 +1,4 @@
-﻿import { endCurrentSession } from "@/lib/browser-session";
+﻿import { endCurrentSession, permitsSocketWork } from "@/lib/browser-session";
 import axios from "axios";
 import { ApiError, normalizeApiError } from "./api-error";
 import { captureSession, isCurrentSession, type SessionScope } from "@/lib/session";
@@ -25,6 +25,9 @@ instance.interceptors.request.use(config => {
     }
     const scope = config.sessionScope;
     if (scope && !isCurrentSession(scope)) throw cancelled();
+    if (config.url === "/auth/outbox-key" || config.url === "/messages/outbox") {
+        if (!scope || !permitsSocketWork(scope)) throw cancelled();
+    }
     if (scope) config.connectivityStarted = performance.now();
     const expected = scope?.accountId ?? config.credentialAccount;
     const issuance = scope?.issuance ?? config.credentialIssuance;
@@ -62,7 +65,7 @@ function isPrivatePath(url: string) {
     const path = url.split("?")[0];
     return /^\/(conversations|messages)(\/|$)/.test(path) ||
         (/^\/users\//.test(path) && !/^\/users\/(u\/|me$)/.test(path)) ||
-        path === "/auth/socket-ticket";
+        ["/auth/socket-ticket", "/auth/outbox-key"].includes(path);
 }
 
 // Capture at the public call boundary, before Axios runs any async interceptor.

@@ -248,7 +248,7 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
             open.onerror = () => reject(open.error);
         })`);
         assert.deepEqual(await first('offlineStorage.initializeOfflineStorage(sessionModule.captureSession())'), { ok: true });
-        assert.deepEqual(await first('indexedDB.databases()'), [{ name: "chatspark-offline", version: 2 }]);
+        assert.deepEqual(await first('indexedDB.databases()'), [{ name: "chatspark-offline", version: 3 }]);
         assert.equal((await first('readOfflineStore("conversations")'))[0].updatedAt, 99);
         assert.deepEqual(await first(`offlineStorage.writeOfflineMetadata(sessionModule.captureSession(), [
             { store: "conversations", put: { id: "${conversationId}", updatedAt: 1, token: "fixture" } },
@@ -394,13 +394,13 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
         assert.deepEqual(await observer(`(async () => {
             const scope = sessionModule.captureSession();
             await new Promise((resolve, reject) => {
-                const upgrade = indexedDB.open("chatspark-offline", 3);
+                const upgrade = indexedDB.open("chatspark-offline", 4);
                 upgrade.onsuccess = () => { upgrade.result.close(); resolve(); };
                 upgrade.onerror = () => reject(upgrade.error);
             });
             return offlineStorage.initializeOfflineStorage(scope);
         })()`), { ok: false, reason: "storage-failed" });
-        assert.deepEqual(await observer('indexedDB.databases()'), [{ name: "chatspark-offline", version: 3 }]);
+        assert.deepEqual(await observer('indexedDB.databases()'), [{ name: "chatspark-offline", version: 4 }]);
     });
 });
 
@@ -435,6 +435,9 @@ test("Chromium keeps a visible message anchored while older history and a live m
     let sent;
     let snapshotWithdrawn = false;
     let snapshotAccessRevoked = false;
+    let outboxEnabled = false;
+    let outboxKeyCalls = 0;
+    const outboxDeliveries = [];
     const pendingInfo = new Map();
     const server = createServer((req, res) => {
         const url = new URL(req.url, "http://127.0.0.1");
@@ -454,6 +457,23 @@ test("Chromium keeps a visible message anchored while older history and a live m
         }, { conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" } }]
             .filter(row => !snapshotAccessRevoked || row.conversationId !== conversationId) });
         if (pathname === "/api/gateway/auth/socket-ticket") return send({ ticket: "fixture-only" });
+        if (pathname === "/api/gateway/auth/outbox-key") {
+            outboxKeyCalls++;
+            if (!outboxEnabled) { res.statusCode = 503; return send({ code: "OUTBOX_UNCONFIGURED" }); }
+            return send({ key: Buffer.alloc(32, 7).toString("base64"), expiresAt: identity.expiresAt });
+        }
+        if (pathname === "/api/gateway/messages/outbox") {
+            const chunks = [];
+            req.on("data", chunk => chunks.push(chunk));
+            req.on("end", () => {
+                const submission = JSON.parse(Buffer.concat(chunks).toString());
+                outboxDeliveries.push(submission);
+                res.statusCode = 201;
+                send({ message: { _id: "456789012345678901234567", senderId: accountId,
+                    conversationId: submission.conversationId, clientMessageId: submission.clientMessageId }, restoredChat: false });
+            });
+            return;
+        }
         const infoMatch = pathname.match(/^\/api\/gateway\/messages\/([a-f0-9]{24})\/info$/);
         if (infoMatch) {
             pendingInfo.set(infoMatch[1], send);
@@ -520,7 +540,9 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const nativeFetch = window.fetch.bind(window);
         window.fetch = (input, ...args) => nativeFetch(typeof input === "string" ? redirectSocket(input) : input, ...args);
     `;
-    for (let run = 1; run <= 5; run++) await t.test(`history prepend ${run}/5`, async subtest => {
+    const historyRuns = Number(process.env.CHATSPARK_HISTORY_RUNS ?? 5);
+    assert.ok(Number.isInteger(historyRuns) && historyRuns >= 1 && historyRuns <= 5);
+    for (let run = 1; run <= historyRuns; run++) await t.test(`history prepend ${run}/${historyRuns}`, async subtest => {
         socket = undefined;
         releaseOlder = undefined;
         holdOlder = true;
@@ -528,6 +550,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
         sent = undefined;
         snapshotWithdrawn = false;
         snapshotAccessRevoked = false;
+        outboxEnabled = run === 1;
+        outboxKeyCalls = 0;
         const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {
             init, ready: 'document.body?.innerText.includes("@peer")',
             cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
@@ -711,7 +735,17 @@ test("Chromium keeps a visible message anchored while older history and a live m
                 Object.defineProperty(navigator, "onLine", { configurable: true, value: ${available} });
                 window.dispatchEvent(new Event("${available ? "online" : "offline"}")); true
             `);
-            assert.equal(await page('indexedDB.databases().then(rows => rows.some(row => row.name === "chatspark-offline"))'), false);
+            const initialStorage = await page(`new Promise((resolve, reject) => {
+                const open = indexedDB.open("chatspark-offline");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const db = open.result; const tx = db.transaction(["outbox", "snapshots"]);
+                    const outbox = tx.objectStore("outbox").count(); const snapshots = tx.objectStore("snapshots").count();
+                    tx.oncomplete = () => { resolve({ version: db.version, outbox: outbox.result, snapshots: snapshots.result }); db.close(); };
+                    tx.onerror = () => reject(tx.error);
+                };
+            })`);
+            assert.deepEqual(initialStorage, { version: 3, outbox: 0, snapshots: 0 });
             await save();
             const stored = await page(`new Promise((resolve, reject) => {
                 const open = indexedDB.open("chatspark-offline");
@@ -729,11 +763,47 @@ test("Chromium keeps a visible message anchored while older history and a live m
             })`);
             assert.deepEqual(stored, { keys: ["accountId", "ciphertext", "id", "iv", "snapshotId", "transitionId"],
                 encrypted: true, containsText: false });
+            await page("dispatchEvent(new Event('online')); true");
+            await until(() => outboxKeyCalls > 0, 150, "Outbox key provisioned online");
             await network(false);
             await until(() => page('document.querySelector("main ul")?.innerText.includes("history message 100")'), 150, "Authorized snapshot shown offline");
             assert.equal(await page('document.querySelector("main")?.innerText.includes("may not reflect remote changes")'), true);
-            assert.equal(await page('Boolean(document.querySelector("textarea"))'), false);
+            assert.equal(await page('Boolean(document.querySelector("textarea:not(#offline-outgoing-message)"))'), false);
+            await until(() => page('Boolean(document.querySelector("#offline-outgoing-message"))'), 150, "Authorized offline outbox composer");
+            await page(`(() => {
+                const input = document.querySelector("#offline-outgoing-message");
+                const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+                setter.call(input, "durable offline fixture message");
+                input.dispatchEvent(new Event("input", { bubbles: true })); return true;
+            })()`);
+            await page.mouse('document.querySelector("[aria-label=\\"Message outbox\\"] button[type=\\"submit\\"]")', true);
+            await until(() => page('document.querySelector("[aria-label=\\"Message outbox\\"]")?.innerText.includes("Queued")'), 150, "Message durably queued");
+            const queued = await page(`new Promise((resolve, reject) => {
+                const open = indexedDB.open("chatspark-offline");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const db = open.result; const request = db.transaction("outbox").objectStore("outbox").getAll();
+                    request.onsuccess = () => { const row = request.result.find(item => item.state === "queued"); db.close();
+                        resolve({ ciphertext: row?.sealed?.ciphertext instanceof ArrayBuffer,
+                            plaintext: row?.sealed && new TextDecoder().decode(row.sealed.ciphertext).includes("durable offline fixture message"),
+                            issuance: row?.issuance, hasCredential: Object.keys(row ?? {}).some(key => /token|password|secret/i.test(key)) }); };
+                };
+            })`);
+            assert.deepEqual(queued, { ciphertext: true, plaintext: false, issuance: identity.issuance, hasCredential: false });
+            await network(true);
+            await until(() => outboxDeliveries.length === 1, 150, "Queued message replayed after reconnect");
+            assert.equal(outboxDeliveries[0].content, "durable offline fixture message");
+            assert.equal(typeof outboxDeliveries[0].clientMessageId, "string");
+            await until(() => page('document.querySelector("[aria-label=\\"Message outbox\\"]")?.innerText.includes("Sent")'), 150, "Canonical confirmation marked sent");
+            const sentEntry = await page(`new Promise((resolve, reject) => {
+                const open = indexedDB.open("chatspark-offline"); open.onerror = () => reject(open.error);
+                open.onsuccess = () => { const db = open.result; const request = db.transaction("outbox").objectStore("outbox").getAll();
+                    request.onsuccess = () => { const row = request.result.find(item => item.state === "sent"); db.close();
+                        resolve({ state: row?.state, sealed: row?.sealed }); }; };
+            })`);
+            assert.deepEqual(sentEntry, { state: "sent" });
 
+            await network(false);
             const recoveryReads = newestReads;
             snapshotWithdrawn = true;
             await network(true);

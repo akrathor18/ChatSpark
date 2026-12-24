@@ -20,10 +20,10 @@ export async function getConversationRecipientRooms(
 
 
 export async function emitMessageToViewers(io: Server, message: IMessage, members: Set<string>,
-  event: "receive_message" | "message_edited", origin?: Socket, tempId?: string) {
+  event: "receive_message" | "message_edited", origin?: Socket, tempId?: string, includePersonalRooms = false) {
   const rooms = [String(message.conversationId)];
-  if (origin) {
-    for (const id of members) if (id !== origin.data.userId) rooms.push(`user_${id}`);
+  if (origin || includePersonalRooms) {
+    for (const id of members) if (id !== origin?.data.userId) rooms.push(`user_${id}`);
   }
   const candidates = await io.in(rooms).fetchSockets();
   const viewers = new Map(candidates.map(socket => [socket.id, socket.data.userId as string]));

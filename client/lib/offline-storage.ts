@@ -3,7 +3,7 @@ import { uuid } from "./transition-id";
 import { eligible } from "./transition-record";
 
 const databaseName = "chatspark-offline";
-const schemaVersion = 2;
+const schemaVersion = 3;
 const metadataStores = ["conversations", "messages", "outbox"] as const;
 const stores = [...metadataStores, "snapshots"] as const;
 
@@ -17,6 +17,15 @@ type Rows = {
 
 type Mutation = { [S in MetadataStore]: { store: S; put: Rows[S] } | { store: S; delete: string } }[MetadataStore];
 type EncryptedSnapshot = { ciphertext: ArrayBuffer; iv: Uint8Array<ArrayBuffer>; snapshotId: string };
+export type OutboxEntry = Rows["outbox"] & {
+    issuance: string;
+    state: "queued" | "sending" | "sent" | "failed";
+    attempts: number;
+    retryAt: number;
+    expiresAt: number;
+    sealed?: { ciphertext: ArrayBuffer; iv: Uint8Array<ArrayBuffer> };
+    failure?: "denied" | "unrecoverable" | "expired";
+};
 export type OfflinePartition = { accountId: string; transitionId: string };
 type StorageResult<T> = { ok: true; value: T } | { ok: false; reason: "session-changed" | "storage-failed" };
 
@@ -63,7 +72,7 @@ function openDatabase(): Promise<IDBDatabase> {
                 request.transaction?.abort();
                 return;
             }
-            for (const store of event.oldVersion < 1 ? stores : ["snapshots"]) {
+            for (const store of event.oldVersion < 1 ? stores : event.oldVersion < 2 ? ["snapshots"] : []) {
                 const table = request.result.createObjectStore(store, { keyPath: ["accountId", "transitionId", "id"] });
                 table.createIndex("account", "accountId");
                 table.createIndex("partition", ["accountId", "transitionId"]);
@@ -108,7 +117,9 @@ async function runOfflineTransaction<T>(scope: SessionScope, tables: Store[], mo
     try {
         database = await openDatabase();
         if (!owns()) return sessionChanged;
-        transaction = database.transaction(tables, mode);
+        transaction = mode === "readwrite" && tables.includes("outbox")
+            ? database.transaction(tables, mode, { durability: "strict" })
+            : database.transaction(tables, mode);
         done = transactionDone(transaction);
         scope.signal.addEventListener("abort", abort, { once: true });
         const result = queue(transaction, owner);
@@ -167,6 +178,37 @@ export function readEncryptedSnapshot(scope: SessionScope) {
     return runOfflineTransaction<EncryptedSnapshot | undefined>(scope, ["snapshots"], "readonly", (transaction, owner) => {
         const request = transaction.objectStore("snapshots").get([owner.accountId, owner.transitionId, "latest"]);
         return () => request.result;
+    });
+}
+
+export function readOutbox(scope: SessionScope) {
+    return runOfflineTransaction<OutboxEntry[]>(scope, ["outbox"], "readonly", (transaction, owner) => {
+        const request = transaction.objectStore("outbox").index("partition").getAll([owner.accountId, owner.transitionId]);
+        return () => request.result.filter(row => row.issuance === scope.issuance && uuid(row.id) && mongoId(row.conversationId) &&
+            timestamp(row.queuedAt) && timestamp(row.retryAt) && timestamp(row.expiresAt) && timestamp(row.attempts) &&
+            ["queued", "sending", "sent", "failed"].includes(row.state)).sort((a, b) => a.queuedAt - b.queuedAt || a.id.localeCompare(b.id));
+    });
+}
+
+export function writeOutboxEntry(scope: SessionScope, entry: OutboxEntry, insert = false) {
+    return runOfflineTransaction(scope, ["outbox"], "readwrite", (transaction, owner) => {
+        if (!uuid(entry.id) || !mongoId(entry.conversationId) || entry.issuance !== scope.issuance ||
+            entry.queuedAt >= entry.expiresAt) throw new Error("Invalid outbox entry");
+        const { id, conversationId, queuedAt, issuance, state, attempts, retryAt, expiresAt, sealed, failure } = entry;
+        const row = { ...owner, id, conversationId, queuedAt, kind: "send-message", issuance, state, attempts, retryAt, expiresAt,
+            ...(sealed && { sealed: { ciphertext: sealed.ciphertext, iv: sealed.iv } }), ...(failure && { failure }) };
+        const store = transaction.objectStore("outbox");
+        if (insert) store.add(row);
+        else store.put(row);
+        return () => undefined;
+    });
+}
+
+export function removeOutboxEntry(scope: SessionScope, id: string) {
+    return runOfflineTransaction(scope, ["outbox"], "readwrite", (transaction, owner) => {
+        if (!uuid(id)) throw new Error("Invalid outbox ID");
+        transaction.objectStore("outbox").delete([owner.accountId, owner.transitionId, id]);
+        return () => undefined;
     });
 }
 

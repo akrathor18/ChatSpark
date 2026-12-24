@@ -3,6 +3,7 @@ import { Conversation } from "../models/conversations.model.js";
 import { User } from "../models/user.model.js";
 import { getConversationMemberIds, requireConversationAccess, requireObjectId } from "./conversationAuthorization.service.js";
 import { isBlockedService } from "./block.service.js";
+import { requireOutboxSession, type OutboxIdentity } from "./outboxSession.service.js";
 import { AppError } from "../utils/AppError.js";
 import { mongo, Types, type ClientSession, type QueryFilter } from "mongoose";
 import type { IMessage } from "../models/message.model.js";
@@ -18,9 +19,10 @@ async function requireMessageAccess(messageId: unknown, userId: string) {
   return message;
 }
 
-async function getVisibleReplyId(conversationId: string, replyTo: unknown, viewer: string) {
+async function getVisibleReplyId(conversationId: string, replyTo: unknown, viewer: string, replay: boolean) {
   if (!replyTo) return null;
-  const reply = await Message.exists({ _id: replyTo, conversationId, deletedFor: { $nin: [new Types.ObjectId(viewer)] } });
+  const reply = await Message.exists({ _id: replyTo, conversationId, deletedFor: { $nin: [new Types.ObjectId(viewer)] },
+    ...(replay && { isUnsent: { $ne: true } }) });
   return reply?._id ?? null;
 }
 
@@ -73,27 +75,37 @@ function parseClientMessageId(value: unknown) {
 }
 
 export const createMessage = async ({
-  conversationId, senderId, content, replyTo, clientMessageId: requestedClientMessageId,
+  conversationId, senderId, content, replyTo, clientMessageId: requestedClientMessageId, outbox,
 }: {
   conversationId: string;
   senderId: string;
   content: string;
   replyTo?: string | null;
   clientMessageId?: unknown;
+  outbox?: OutboxIdentity;
 }) => {
   if (typeof content !== "string" || !content) throw new AppError("Invalid message content", 400);
+  if (outbox && (content.length > 10_000 || !content.trim())) {
+    throw new AppError("Invalid outbox message content", 400, "OUTBOX_MESSAGE_INVALID");
+  }
   const clientMessageId = parseClientMessageId(requestedClientMessageId);
+  if (outbox && (!clientMessageId || outbox.accountId !== senderId)) throw new AppError("Invalid outbox submission", 400);
+  if (outbox) await requireOutboxSession(outbox);
   const { conversation, memberIds } = await authorizeSend(conversationId, senderId);
+  if (outbox && conversation.deletedFor.some(row => String(row.user) === senderId)) {
+    throw new AppError("Conversation not found", 404);
+  }
   conversationId = String(conversation._id);
   const replyId = replyTo == null ? null : requireObjectId(replyTo, "reply message");
 
   async function validateReply() {
-    if (replyId && !await getVisibleReplyId(conversationId, replyId, senderId)) {
+    if (replyId && !await getVisibleReplyId(conversationId, replyId, senderId, !!outbox)) {
       throw new AppError("Reply message not found", 404);
     }
   }
 
   async function persist(session?: ClientSession, fingerprint?: string) {
+    if (outbox) await requireOutboxSession(outbox, session);
     const encryptedContent = encrypt(content);
     const fields = {
       conversationId, senderId, content: encryptedContent, ...(replyId && { replyTo: replyId }),
@@ -102,7 +114,8 @@ export const createMessage = async ({
     const message = session
       ? await new Message(fields).save({ session })
       : await Message.create(fields);
-    const previous = await Conversation.findByIdAndUpdate(conversationId, {
+    const previous = await Conversation.findOneAndUpdate({ _id: conversationId,
+      ...(outbox && { "deletedFor.user": { $ne: senderId } }) }, {
       $set: {
         lastMessageId: message._id,
         lastMessage: encryptToJson(content),
@@ -124,6 +137,7 @@ export const createMessage = async ({
   const fingerprint = messageSubmissionFingerprint(content);
   const lookup = () => submissionQuery(senderId, clientMessageId);
   const duplicate = async () => {
+    if (outbox) await requireOutboxSession(outbox);
     if (!await User.exists({ _id: senderId })) throw new AppError("Unauthorized", 401);
     const access = await authorizeSend(conversationId, senderId);
     const existing = await lookup().select("+submissionFingerprint");

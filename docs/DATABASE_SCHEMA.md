@@ -147,7 +147,7 @@ The empty-collection rollout fixture passed on local MongoDB 8.2. The legacy-pop
 
 ### Browser metadata schema
 
-Database `chatspark-offline`, version 1. All stores use `[accountId, transitionId, id]` as the primary key and have an account index and an `[accountId, transitionId]` partition index. `transitionId` is the browser-generated eligibility reference. The auth issuance and credentials never enter the database.
+Database `chatspark-offline`, version 1. All stores use `[accountId, transitionId, id]` as the primary key and have an account index and an `[accountId, transitionId]` partition index. `transitionId` is the browser-generated eligibility reference. Credentials and authentication tokens never enter the database.
 
 | Store | Record fields in addition to the partition |
 | --- | --- |
@@ -155,7 +155,9 @@ Database `chatspark-offline`, version 1. All stores use `[accountId, transitionI
 | `messages` | MongoDB message ID, conversation ID and creation timestamp |
 | `outbox` | UUID operation ID, conversation ID, queue timestamp and reserved `send-message` kind |
 
-The native version-change transaction installs the stores atomically on first open. Version 1 stores contain only the bounded metadata listed above. Version 2 preserves them and adds `snapshots`, with the same partition key and indexes. The `latest` row contains a snapshot UUID, AES-GCM IV and ciphertext. The browser keeps the decryption key in memory. See the [local storage policy](DECISIONS.md#local-browser-storage-and-offline-authorization-policy).
+The native version-change transaction installs the stores atomically on first open. Version 1 stores contain bounded metadata. Version 2 preserves them and adds `snapshots`, with the same partition key and indexes. The `latest` row contains a snapshot UUID, AES-GCM IV and ciphertext. Version 3 preserves both schemas and extends `outbox` rows with credential issuance, queued/sending/sent/failed state, attempts, retry time, key expiry, optional sealed AES-GCM ciphertext/IV and a bounded failure reason. Outbox writes use strict transaction durability. Conversation and message stores remain metadata-only. See the [local storage policy](DECISIONS.md#local-browser-storage-and-offline-authorization-policy).
+
+The server `OutboxSession` collection keys each scope by credential `jti` issuance and stores account ID, transition ID, credential expiration, retirement flag and a delivery counter. It stores no outbox key. The TTL index removes rows after `expiresAt`; key recovery and replay also check expiration directly, so delayed TTL cleanup cannot extend access. Provision the model's `expiresAt_1` TTL index before production use. The dedicated stable `OUTBOX_KEY_SECRET` remains server-only and derives a distinct key via HKDF for each scope. Configure and back up the secret before use. Secret loss/rotation makes pending ciphertext unrecoverable. Online logout retires the row before cookie clearing. Do not create or modify production indexes as part of this application change; verify the populated-collection message idempotency index first (deployment blocker below), then provision the outbox TTL index through the approved database rollout.
 - Unsend clears encrypted content fields and sets `isUnsent`.
 - Editing is restricted in the service to the original sender and a 15-minute window.
 - Conversation membership is checked before a socket joins a conversation room.

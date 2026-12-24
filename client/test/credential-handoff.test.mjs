@@ -153,6 +153,27 @@ test("the gateway rejects wrong methods, paths and CSRF before making any upstre
     assert.equal(called.mock.callCount(), 0);
 });
 
+test("outbox gateway routes require and forward the exact browser transition without caching", async t => {
+    const jwt = token("session");
+    const headers = { Cookie: `${applicationCookieName()}=${jwt}` };
+    const called = t.mock.method(globalThis, "fetch", async (_url, options) => {
+        assert.equal(options.cache, "no-store");
+        assert.equal(options.headers.get("X-ChatSpark-Expected-Transition"), transitionId);
+        return Response.json({ accepted: true });
+    });
+    for (const path of ["auth/outbox-key", "messages/outbox"]) {
+        const before = called.mock.callCount();
+        const missing = await handleGateway(request(path, "POST", { headers }), path.split("/"));
+        assert.equal(missing.status, 400);
+        assert.equal(called.mock.callCount(), before);
+        const authorized = await handleGateway(request(path, "POST", { headers: {
+            ...headers, "X-ChatSpark-Expected-Transition": transitionId,
+        } }), path.split("/"));
+        assert.equal(authorized.status, 200);
+    }
+    assert.equal(called.mock.callCount(), 2);
+});
+
 test("gateway preserves query, ApiError metadata, and clears only confirmed logout or deletion", async t => {
     const jwt = token("session");
     let unavailable = false;

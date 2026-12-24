@@ -8,7 +8,7 @@ import {
 
 const routes: [RegExp, string[]][] = [
     [/^health$/, ["GET"]],
-    [/^auth\/(login|register|logout|forgot-password|socket-ticket)$/, ["POST"]],
+    [/^auth\/(login|register|logout|forgot-password|socket-ticket|outbox-key)$/, ["POST"]],
     [/^auth\/reset-password\/[\w-]+$/, ["POST"]],
     [/^users\/(search|profile|check-username|blocked)$/, ["GET"]],
     [/^users\/u\/[\w-]{1,64}$/, ["GET"]],
@@ -19,7 +19,7 @@ const routes: [RegExp, string[]][] = [
     [/^conversations$/, ["GET", "POST"]],
     [/^conversations\/[\w-]+\/read$/i, ["PATCH"]],
     [/^conversations\/[\w-]+$/i, ["GET", "DELETE"]],
-    [/^messages$/, ["POST"]],
+    [/^messages(\/outbox)?$/, ["POST"]],
     [/^messages\/[\w-]+(\/info)?$/i, ["GET"]],
     [/^messages\/[\w-]+\/(unsend|delete-for-me|edit)$/i, ["PATCH"]],
 ];
@@ -88,6 +88,11 @@ export async function handleGateway(request: NextRequest, segments: string[]) {
                     { status: 400, headers: noStoreHeaders });
             }
             headers.set("X-ChatSpark-Expected-Account", expectedAccount);
+        }
+        const transition = request.headers.get("X-ChatSpark-Expected-Transition");
+        if (path === "auth/outbox-key" || path === "messages/outbox") {
+            if (!uuid(transition)) return failure(400, "Expected browser transition is required");
+            headers.set("X-ChatSpark-Expected-Transition", transition);
         }
         const contentType = request.headers.get("content-type");
         if (!safe && contentType) headers.set("Content-Type", contentType);

@@ -6,6 +6,7 @@ in this file.
 ## [Unreleased]
 
 ### Added
+- Add encrypted durable outgoing messages with a separately server-protected, session-scoped key, cross-tab delivery fencing and canonical idempotent confirmation.
 - Save an explicitly opted-in, encrypted read-only chat snapshot for the current verified browser session.
 - Add sender-scoped message idempotency with atomic MongoDB message and summary writes.
 - Add a versioned IndexedDB foundation for session-owned conversation, message and outbox metadata.

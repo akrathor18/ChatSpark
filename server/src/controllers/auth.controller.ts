@@ -2,6 +2,7 @@ import { requireTransitionId } from "../utils/accountToken.js";
 import { AppError } from "../utils/AppError.js";
 import { toAccountDto } from "../utils/userDto.js";
 import * as authServices from "../services/auth.service.js";
+import { retireOutboxSession } from "../services/outboxSession.service.js";
 import type { Request, Response } from "express";
 
 export const register = async (req: Request, res: Response) => {
@@ -51,8 +52,15 @@ export const oauthLogin = async (req: Request, res: Response) => {
     }
 };
 
-export const logout = (req: Request, res: Response) => {
-    res.status(200).json({ message: "Logged out successfully" });
+export const logout = async (req: Request, res: Response) => {
+    try {
+        const { issuance, transitionId } = res.locals.sessionIdentity;
+        const { user, sessionExpiresAt } = req as Request & { user: { id: string }; sessionExpiresAt: number };
+        await retireOutboxSession({ accountId: user.id, issuance, transitionId, expiresAt: sessionExpiresAt });
+        res.status(200).json({ message: "Logged out successfully" });
+    } catch {
+        res.status(503).json({ message: "The server could not confirm sign-out" });
+    }
 };
 
 export const forgotPassword = async (req: Request, res: Response) => {

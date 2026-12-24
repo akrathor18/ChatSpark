@@ -2,7 +2,9 @@ import type { NextFunction, Request, Response } from "express";
 import { parseMessagePagination } from "../services/messagePagination.js";
 import { AppError } from "../utils/AppError.js";
 import { getConversationMemberIds, requireObjectId } from "../services/conversationAuthorization.service.js";
-import { messageDto } from "../utils/messageDto.js";
+import { messageDto, replyPopulation } from "../utils/messageDto.js";
+import { Message } from "../models/message.model.js";
+import { outboxIdentity } from "./outbox.controller.js";
 import { emitMessageToViewers } from "../socket/conversationRecipients.js";
 import * as messageService from "../services/message.service.js";
 import { io } from "../index.js";
@@ -14,7 +16,7 @@ function respondWithMessageError(res: Response, error: unknown, fallback: string
   return res.status(500).json({ message: fallback });
 }
 
-export const sendMessage = async (req: Request, res: Response) => {
+async function submitMessage(req: Request, res: Response, replay: boolean) {
   try {
     const userId = (req as any).user.id;
     const { conversationId, content, replyTo, clientMessageId } = req.body ?? {};
@@ -25,16 +27,30 @@ export const sendMessage = async (req: Request, res: Response) => {
       content,
       replyTo,
       clientMessageId,
+      ...(replay && { outbox: outboxIdentity(req, res) }),
     });
 
     res.status(duplicate ? 200 : 201).json({
       message: await messageService.serializeForViewer(message, userId), restoredChat,
     });
+    if (replay && !duplicate) {
+      void (async () => {
+        const current = await Message.findById(message._id).populate(replyPopulation(message.conversationId));
+        if (!current) return;
+        const id = String(message.conversationId);
+        const members = await getConversationMemberIds(id);
+        await emitMessageToViewers(io, current, members, "receive_message", undefined, undefined, true);
+        if (restoredChat) io.to([...members].map(member => `user_${member}`)).emit("chatRestored", { conversationId: id });
+      })().catch(() => console.error("Outbox message broadcast failed"));
+    }
 
   } catch (error) {
     respondWithMessageError(res, error, "Failed to send message");
   }
-};
+}
+
+export const sendMessage = (req: Request, res: Response) => submitMessage(req, res, false);
+export const sendOutboxMessage = (req: Request, res: Response) => submitMessage(req, res, true);
 
 export function validateMessagePagination(req: Request, res: Response, next: NextFunction) {
   try {
