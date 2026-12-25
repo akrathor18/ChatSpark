@@ -138,6 +138,47 @@ test("credential responses remove JWT JSON and set an expiring HttpOnly cookie",
     assert.throws(() => setApplicationCookie(prod, "expired.e30.fixture"));
 });
 
+test("production login permits only explicit local HTTP and still checks the request origin", async t => {
+    const localApp = "http://localhost:3000";
+    const localBackend = "http://127.0.0.1:5000/api";
+    const names = ["NODE_ENV", "NEXTAUTH_URL", "AUTH_BACKEND_URL", "CHATSPARK_LOCAL_HTTP", "VERCEL"];
+    const previous = names.map(name => [name, process.env[name]]);
+    t.after(() => {
+        for (const [name, value] of previous) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
+    });
+    Object.assign(process.env, { NODE_ENV: "production", NEXTAUTH_URL: localApp, AUTH_BACKEND_URL: localBackend });
+    delete process.env.CHATSPARK_LOCAL_HTTP;
+    const login = (origin = localApp) => handleGateway(new NextRequest(localApp + "/api/gateway/auth/login", {
+        method: "POST", headers: { origin, "X-ChatSpark-Request": "1" },
+    }), ["auth", "login"]);
+    const called = t.mock.method(globalThis, "fetch", async (url, options) => {
+        assert.equal(url.href, localBackend + "/auth/login");
+        assert.equal(options.headers.get("X-ChatSpark-Client-IP"), "127.0.0.1");
+        assert.equal(options.headers.get("X-ChatSpark-Origin"), localApp);
+        return Response.json({ user: { _id: accountId }, token: token("local-login") });
+    });
+    assert.equal((await login()).status, 503);
+    process.env.CHATSPARK_LOCAL_HTTP = "1";
+    process.env.VERCEL = "1";
+    assert.equal((await login()).status, 503);
+    delete process.env.VERCEL;
+    process.env.AUTH_BACKEND_URL = "http://remote.example.test/api";
+    assert.equal((await login()).status, 503);
+    process.env.AUTH_BACKEND_URL = localBackend;
+    process.env.NEXTAUTH_URL = "http://remote.example.test";
+    assert.equal((await login(process.env.NEXTAUTH_URL)).status, 503);
+    process.env.NEXTAUTH_URL = localApp;
+    assert.equal((await login("http://foreign.example.test")).status, 403);
+    assert.equal(called.mock.callCount(), 0);
+    const result = await login();
+    assert.equal(result.status, 200);
+    assert.match(result.headers.get("set-cookie"), /__Host-chatspark-session=.*Secure/i);
+    assert.equal(called.mock.callCount(), 1);
+});
+
 test("the gateway rejects wrong methods, paths and CSRF before making any upstream request", async t => {
     const called = t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected upstream fetch"));
     const cases = [

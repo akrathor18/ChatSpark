@@ -2,6 +2,8 @@
 
 ## Current milestone — offline production rollout preparation
 
+- Local `npm start` authentication can use loopback HTTP with the server-only `CHATSPARK_LOCAL_HTTP=1` opt-in and both configured URLs on loopback. Vercel continues to require HTTPS. The focused gateway and OAuth regression suites passed 20/20. See `docs/CREDENTIAL_HANDOFF_DEPLOYMENT.md` for the local launch command.
+
 - Phase 7 implementation is complete locally. Reconnect recovery hides stale live chat until current conversation list, selected descriptor, history, profile and block policy refresh; encrypted outbox replay waits for browser availability and synchronized recovery, then keeps server authorization and idempotency checks per send. Verification passed: client/server Node suites 75/75 and 42/42, both production builds, standalone client TypeScript, focused ESLint (0 errors, 3 existing warnings), Chromium session/IndexedDB/history/synchronization 14/14, protected-shell 1/1 and `git diff --check`. No deployment was performed. See `docs/OFFLINE_PROGRESS.md`.
 - Disposable Linux MongoDB 8.0.40 passed populated index creation, unchanged legacy documents and conversation summary, sender-scoped duplicate rejection, and actual outbox TTL cleanup. The earlier Windows fixture failure no longer blocks local verification.
 - Production approval, target topology and duplicate preflight, Render secret provisioning and both production indexes remain pending. See `docs/OFFLINE_PRODUCTION_ROLLOUT.md`. Production systems were untouched.

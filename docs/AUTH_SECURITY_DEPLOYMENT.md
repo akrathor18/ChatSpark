@@ -5,7 +5,7 @@
 - **Local Next.js server:** Set `AUTH_BACKEND_URL` to the backend API base, for example `http://localhost:5000/api`, and set `OAUTH_EXCHANGE_SECRET` to a dedicated random value of at least 32 printable non-whitespace ASCII characters. Use separate local signing and provider credentials.
 - **Vercel server runtime:** Set `AUTH_BACKEND_URL` to the Render HTTPS API base ending in `/api`. Set `OAUTH_EXCHANGE_SECRET` in server-only environment settings for each intended environment. Google and GitHub credentials, NextAuth URL and secret, and public application/API URLs retain their existing roles.
 - **Render:** Set the same environment-specific `OAUTH_EXCHANGE_SECRET`. Keep the existing JWT secret, database, and origin settings. The exchange rejects missing or invalid secrets. Configure infrastructure logging to omit request headers, cookies, authentication bodies, and credential-bearing query strings.
-- Keep the exchange secret out of `NEXT_PUBLIC_*` variables, version control, URLs, browser code, responses, and logs. Use separate secrets for preview and production. The production exchange requires HTTPS. Development HTTP is limited to loopback.
+- Keep the exchange secret out of `NEXT_PUBLIC_*` variables, version control, URLs, browser code, responses, and logs. Use separate secrets for preview and production. Hosted production exchange requires HTTPS. Development and [opted-in local production builds](CREDENTIAL_HANDOFF_DEPLOYMENT.md#local-production-build) can use loopback HTTP.
 
 ## Deployment order
 

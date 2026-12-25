@@ -19,6 +19,7 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Allow the authentication gateway and OAuth exchange to use loopback HTTP when explicitly enabled for a local production build.
 - Reconcile pending messages with canonical sender confirmations and history using a stable client message ID.
 - Preserve the visible message position across older-history prepends with measured row spacing and canonical anchor compensation.
 - Prevent skipped messages at equal-timestamp history boundaries and preserve live updates while loading older pages.

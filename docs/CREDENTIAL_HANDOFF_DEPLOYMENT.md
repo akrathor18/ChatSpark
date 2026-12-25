@@ -11,6 +11,19 @@
 
 Generate two independent high-entropy secrets of at least 32 printable non-whitespace ASCII characters. Hold them only on trusted servers. Avoid recording gateway headers, cookies, OAuth responses, ticket payloads, or credential-bearing URLs in application and platform logs. OAuth uses a server-authenticated exchange with the existing provider verification policy.
 
+### Local production build
+
+Use the local settings above. From `client/`, run `npm run build`, then in PowerShell:
+
+```powershell
+$env:CHATSPARK_LOCAL_HTTP = '1'
+npm start -- --hostname 127.0.0.1
+```
+
+Open `http://localhost:3000` to match `NEXTAUTH_URL` and Express's `CLIENT_URL`. Use the browser's localhost support for Secure cookies. Sign in explicitly to establish a fresh browser session, then verify that login and identity requests succeed. Use an unused test account to check registration. A request from a different origin must still be rejected.
+
+`npm start` uses production mode. The server-only runtime opt-in permits HTTP only when both configured URLs are loopback and the runtime is outside Vercel. It also enables the local client IP fallback. Keep this variable out of hosted environments. `npm run dev` needs no opt-in.
+
 ### Avatar upload release gate
 
 The application continues to allow a 5 MiB avatar. The gateway streams multipart bodies and preserves the boundary. A 5 MiB file plus multipart overhead exceeds the default Vercel Function limit of 4.5 MB. Vercel documents a 20 MiB public beta via `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` with specific compute settings. Availability and enablement on the current project were not verified. Production release is blocked until the owner confirms that configuration and successfully uploads a full-size avatar in a deployment-like environment. No plan setting was enabled. If unavailable, seek separate approval for an origin-checked direct upload architecture or an explicit product change. [Vercel payload limit](https://vercel.com/docs/errors/function_payload_too_large)

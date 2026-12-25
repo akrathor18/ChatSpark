@@ -1,6 +1,7 @@
 import "server-only";
 import { isIP } from "node:net";
 import { NextResponse } from "next/server";
+import { isLoopbackHttp, localProductionHttp } from "./local-http";
 
 export const applicationCookieName = () => process.env.NODE_ENV === "production"
     ? "__Host-chatspark-session" : "chatspark-session-dev";
@@ -10,7 +11,7 @@ export function frontendOrigin() {
     if (!value) throw new Error("Missing application origin");
     const url = new URL(value);
     if (!["https:", "http:"].includes(url.protocol) ||
-        (process.env.NODE_ENV === "production" && url.protocol !== "https:") ||
+        (process.env.NODE_ENV === "production" && url.protocol !== "https:" && !localProductionHttp()) ||
         url.username || url.password) throw new Error("Invalid application origin");
     return url.origin;
 }
@@ -19,8 +20,7 @@ export function trustedBackend() {
     const value = process.env.AUTH_BACKEND_URL;
     if (!value) throw new Error("Missing backend API base");
     const url = new URL(value);
-    const localHttp = process.env.NODE_ENV !== "production" &&
-        url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    const localHttp = isLoopbackHttp(url) && (process.env.NODE_ENV !== "production" || localProductionHttp());
     if ((url.protocol !== "https:" && !localHttp) || url.username || url.password ||
         url.search || url.hash || url.pathname.replace(/\/$/, "") !== "/api") {
         throw new Error("Invalid backend API base");
@@ -30,7 +30,7 @@ export function trustedBackend() {
 
 export function clientAddress(headers: Headers) {
     const address = process.env.VERCEL === "1" ? headers.get("x-vercel-forwarded-for") :
-        (process.env.NODE_ENV !== "production" ? "127.0.0.1" : null);
+        (process.env.NODE_ENV !== "production" || localProductionHttp() ? "127.0.0.1" : null);
     if (!address || !isIP(address)) throw new Error("Missing verified client address");
     return address;
 }

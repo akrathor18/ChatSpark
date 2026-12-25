@@ -1,6 +1,7 @@
 import "server-only";
 import { isIP } from "node:net";
 import type { Account, User } from "next-auth";
+import { isLoopbackHttp, localProductionHttp } from "@/lib/server/local-http";
 
 function record(value: unknown): Record<string, unknown> {
     return typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
@@ -32,8 +33,7 @@ export async function exchangeOAuthIdentity(account: Account, profile: unknown, 
     if (!isIP(clientIp) || !base || !secret || !/^[!-~]{32,}$/.test(secret)) throw new Error("OAuth exchange is unavailable");
 
     const destination = new URL(`${base.replace(/\/+$/, "")}/auth/oauth`);
-    const localHttp = process.env.NODE_ENV !== "production" && destination.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]"].includes(destination.hostname);
+    const localHttp = isLoopbackHttp(destination) && (process.env.NODE_ENV !== "production" || localProductionHttp());
     if ((destination.protocol !== "https:" && !localHttp) ||
         destination.username || destination.password || destination.search || destination.hash) {
         throw new Error("OAuth exchange is unavailable");

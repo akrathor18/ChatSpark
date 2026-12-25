@@ -4,12 +4,15 @@ import { beforeEach, test } from "node:test";
 import ts from "typescript";
 
 // Next.js supplies the server-only marker. Run the same helper body under Node.
-const source = readFileSync(new URL("../app/api/auth/[...nextauth]/oauth-exchange.ts", import.meta.url), "utf8")
-    .replace('import "server-only";', "");
-const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-});
-const { exchangeOAuthIdentity } = await import("data:text/javascript;base64," + Buffer.from(outputText).toString("base64"));
+function moduleUrl(path, rewrite = source => source) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8").replace('import "server-only";', "");
+    const { outputText } = ts.transpileModule(rewrite(source), {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    });
+    return "data:text/javascript;base64," + Buffer.from(outputText).toString("base64");
+}
+const { exchangeOAuthIdentity } = await import(moduleUrl("../app/api/auth/[...nextauth]/oauth-exchange.ts",
+    source => source.replace("@/lib/server/local-http", moduleUrl("../lib/server/local-http.ts"))));
 
 const base = "https://backend.example.test/api";
 const secret = "fixture-server-only-secret-long-enough";
@@ -65,6 +68,23 @@ test("GitHub exchange uses matching stable ID and an explicitly verified provide
     });
     assert.equal(await exchangeOAuthIdentity(github, { id: 102 }, user, "192.0.2.1"), "backend-token-fixture");
     assert.equal(fetchMock.mock.callCount(), 2);
+});
+
+test("local production OAuth uses the opted-in loopback destination", async t => {
+    const localBase = "http://localhost:5000/api";
+    const env = { ...process.env, NODE_ENV: "production", VERCEL: "",
+        NEXTAUTH_URL: "http://localhost:3000", AUTH_BACKEND_URL: localBase };
+    delete env.CHATSPARK_LOCAL_HTTP;
+    t.mock.property(process, "env", env);
+    const called = t.mock.method(globalThis, "fetch", async url => {
+        assert.equal(url.href, localBase + "/auth/oauth");
+        return Response.json({ token: "backend-token-fixture" });
+    });
+    const exchange = () => exchangeOAuthIdentity(google, googleClaims, user, "127.0.0.1");
+    await assert.rejects(exchange(), /exchange is unavailable/);
+    process.env.CHATSPARK_LOCAL_HTTP = "1";
+    assert.equal(await exchange(), "backend-token-fixture");
+    assert.equal(called.mock.callCount(), 1);
 });
 
 test("missing config and unverified or mismatched claims never reach Render", async t => {
