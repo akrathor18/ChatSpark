@@ -166,6 +166,8 @@ export function startOutbox(scope: SessionScope) {
             const ready = await provision();
             const pending = outboxStore.getState().entries.some(row => row.state === "queued" || row.state === "sending");
             if (!pending) return;
+            const connectivity = connectivityStore.getState();
+            if (connectivity.browser !== "available" || connectivity.recovery !== "synchronized") return;
             if (!ready && !keyDenied) {
                 if (online()) next = 5000;
                 return;
@@ -243,7 +245,8 @@ export function startOutbox(scope: SessionScope) {
     const wake = () => void run();
     const storage = (event: StorageEvent) => { if (event.key === wakeKey) wake(); };
     const stopWatching = connectivityStore.subscribe((state, previous) => {
-        if (state.socket !== previous.socket || state.http !== previous.http || state.browser !== previous.browser) wake();
+        if (state.socket !== previous.socket || state.http !== previous.http || state.browser !== previous.browser ||
+            state.recovery !== previous.recovery) wake();
     });
     const stop = () => {
         controller.abort();

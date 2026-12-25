@@ -61,9 +61,9 @@ The README's technology table says Next.js 16, but the supplied `client/package.
 - Message edit, unsend, and per-user deletion endpoints exist in the supplied backend routes.
 - User profile, privacy, notification, username, block/unblock, and account deletion routes exist.
 
-## Not present in this repository snapshot
+## Offline support
 
-The supplied source snapshot does not show an IndexedDB layer, offline message queue/outbox, service worker, or offline synchronization implementation. Offline support is future work for this baseline.
+The current source includes a native account- and transition-scoped IndexedDB layer, explicitly saved encrypted read-only snapshots, an encrypted durable outgoing-message outbox, and reconnect synchronization through the existing authorized conversation and history APIs. Offline reload fails closed unless a verified online session is established again. There is no service worker or general automatic private-message cache. See [offline implementation progress](OFFLINE_PROGRESS.md) for current scope and limits.
 
 The supplied roadmap lists file/image sharing, group administration, message search, push notifications, and end-to-end encryption as roadmap items. Do not describe these as implemented merely because they appear in the README.
 

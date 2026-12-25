@@ -430,6 +430,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
     const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i));
     let releaseOlder;
     let holdOlder;
+    let releaseNewest;
+    let holdNewest = false;
     let newestReads;
     let socket;
     let sent;
@@ -496,7 +498,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
             newestReads++;
             const messages = rows(51, 100);
             if (snapshotWithdrawn) messages[49] = { ...messages[49], isUnsent: true, content: "" };
-            return send({ messages, hasMore: true, nextCursor: { createdAt, id: row(51)._id } });
+            const respond = () => send({ messages, hasMore: true, nextCursor: { createdAt, id: row(51)._id } });
+            if (!holdNewest) return respond();
+            releaseNewest = () => { holdNewest = false; respond(); };
+            return;
         }
         if (url.pathname.startsWith("/api/gateway/")) return send({ data: [], success: true });
         return handle(req, res);
@@ -790,7 +795,14 @@ test("Chromium keeps a visible message anchored while older history and a live m
                 };
             })`);
             assert.deepEqual(queued, { ciphertext: true, plaintext: false, issuance: identity.issuance, hasCredential: false });
+            const recoveryBeforeDelivery = newestReads;
+            holdNewest = true;
             await network(true);
+            await until(() => newestReads > recoveryBeforeDelivery, 150, "Authorization refresh began before outbox replay");
+            await until(() => page('document.querySelector("main h1")?.innerText === "Revalidating chat"'), 150,
+                "Private chat remains hidden while delivery authorization refreshes");
+            assert.equal(outboxDeliveries.length, 0);
+            releaseNewest?.();
             await until(() => outboxDeliveries.length === 1, 150, "Queued message replayed after reconnect");
             assert.equal(outboxDeliveries[0].content, "durable offline fixture message");
             assert.equal(typeof outboxDeliveries[0].clientMessageId, "string");
@@ -805,9 +817,14 @@ test("Chromium keeps a visible message anchored while older history and a live m
 
             await network(false);
             const recoveryReads = newestReads;
+            holdNewest = true;
             snapshotWithdrawn = true;
             await network(true);
             await until(() => newestReads > recoveryReads, 150, "Server revalidation after offline");
+            await until(() => page('document.querySelector("main h1")?.innerText === "Revalidating chat"'), 150,
+                "Private chat remains hidden while synchronization is pending");
+            assert.equal(await page('document.body.innerText.includes("history message 100")'), false);
+            releaseNewest?.();
             await save();
             await network(false);
             await until(() => page('Boolean(document.querySelector("main ul"))'), 150, "Snapshot reopened before expiry");

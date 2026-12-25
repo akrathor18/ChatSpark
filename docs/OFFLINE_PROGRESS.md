@@ -7,7 +7,7 @@
 | Phase 4 | Implemented in `ee1ff6a`. Session-owned IndexedDB, version 1 metadata schema and partition cleanup. |
 | Phase 5 | Implemented and verified locally. Encrypted read-only chat snapshots and interrupted cleanup. |
 | Phase 6 | Implemented; focused and comprehensive verification status recorded below. |
-| Phase 7 | Future milestone. Automatic synchronization. |
+| Phase 7 | Implemented locally; comprehensive verification results recorded below. |
 
 ## Phase 5 scope
 
@@ -32,6 +32,16 @@ Server deployment must set `OUTBOX_KEY_SECRET` to a stable random 32-byte hex va
 
 Verification passed: 75/75 client Node tests and 42/42 server Node tests; client production build and standalone TypeScript; server production build; focused ESLint on modified application files (0 errors, 6 existing warnings); Chromium browser-session/IndexedDB/history/outbox fixtures (14/14); built protected-shell integration (1/1); and `git diff --check`. Chromium covered session replacement, interrupted cleanup, storage unavailability, version upgrades, encrypted enqueue, replay after reconnect, stable client ID and ciphertext cleanup. The repository-wide lint attempt was stopped before completion and is not counted as passed; the production build's lint/type phase completed with the existing unused import and disable-directive warnings. Earlier Phase 5 checks were not repeated except where Phase 6 changed the related fixture.
 
-## Unresolved production deployment blocker
+## Phase 7 automatic synchronization
 
-**Populated-collection MongoDB index verification.** The real MongoDB 8.2 fixture passed empty-collection index installation, legacy inserts, concurrent duplicates and transactional rollback. The local Windows MongoDB process terminated with `0xC000001D` while building the index over existing legacy rows. Verify the explicit index build on a representative populated disposable replica set before production provisioning or enabling keyed sends in production. [Index rollout and fixture](DATABASE_SCHEMA.md#message-idempotency-index-rollout)
+Phase 7 composes the existing reconnect scheduler, chat recovery owner, conversation/message stores and durable outbox. Private live chat remains concealed after initial load, offline return or socket reconnection until the recovery owner refreshes the current conversation list, selected descriptor, latest history, profile and block policy. A normal conversation selection keeps the existing composer mounted and disables sending while its selection read is in flight. Reconnect recovery reconciles current server history and conversation summaries; it does not replay socket mutations.
+
+The outbox worker waits for browser availability and a completed recovery pass before replay. Every replay still checks local ownership and is independently authorized by the server. The outbox lock, stable ID, bounded retry and canonical HTTP confirmation remain authoritative for duplicate prevention. Edits, withdrawals, private deletions and membership changes reconcile from the authorized history, list and descriptor reads; loaded older pages are fetched from the server when revisited. Interrupted recovery remains incomplete and offers an explicit retry. No service worker, background synchronization, or additional private message cache is added.
+
+Verification passed: client Node suite 75/75; server Node suite 42/42; client and server production builds; standalone client TypeScript; focused ESLint (0 errors, 3 existing unused-disable warnings); Chromium cross-tab/session/IndexedDB and five-run history/synchronization fixture (14/14); built protected-shell integration (1/1); and `git diff --check`. The focused one-run delayed-recovery fixture also passed during development. A standalone TypeScript attempt overlapped Next.js type generation and failed on temporarily missing `.next/types`; the sequential rerun after the client build passed. No production deployment was performed.
+
+The client build reports the existing unused `Gavel` import and three unused disable directives. The modified screen's three warnings are not Phase 7 failures.
+
+## Production rollout readiness
+
+The populated-collection verification passed on disposable Linux MongoDB 8.0.40. The fixture verified legacy records and the conversation summary stayed unchanged, sender-scoped duplicate rejection worked, and the TTL index removed an expired outbox scope while retaining an active scope. Production settings, topology and index preflight remain to be confirmed before migration. See the [production rollout runbook](OFFLINE_PRODUCTION_ROLLOUT.md) for approval gates, configuration and rollback.

@@ -104,7 +104,7 @@ Conversation REST presence now requires explicit opt-in on both sides using the 
 4. **Socket event constants:** `server/src/socket/events.ts` is empty in this snapshot; event strings are inline in handler and client files.
 5. **Socket endpoint:** `client/lib/socket.ts` uses `NEXT_PUBLIC_SOCKET_URL` with a localhost development fallback.
 6. **Test scripts:** Neither package manifest declares a test script.
-7. **Offline support:** The browser can save an explicit, read-only snapshot under the policy below. Outbox delivery, automatic synchronization and service workers are future work.
+7. **Offline support:** The browser can save an explicit, read-only snapshot and queue encrypted outgoing messages under the policy below. Phase 7 reconnect synchronization combines current server recovery with durable outbox delivery. Service workers remain out of scope.
 8. **README roadmap:** File/image sharing, group administration, message search, push notifications, and E2E encryption appear in the roadmap; they must not be treated as shipped features based only on README text.
 
 ## Change policy

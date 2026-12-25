@@ -1,16 +1,16 @@
 # ChatSpark project memory
 
-## Current milestone — Phase 6 durable message delivery
+## Current milestone — offline production rollout preparation
 
-- Phase 6 implementation is complete locally: separate HKDF server-protected outbox key, issuance/transition-scoped retirement, ciphertext-only IndexedDB queue, Web Lock worker and authenticated idempotent HTTP replay. Key remains memory-only; snapshot key remains independent. Client/server suites passed 75/75 and 42/42, both builds and standalone TypeScript passed, Chromium session/IndexedDB/history/outbox coverage passed 14/14, protected-shell passed 1/1, and `git diff --check` passed. No deployment was performed. See `docs/OFFLINE_PROGRESS.md` for verification details and remaining rollout gates.
-- Production deployment remains blocked on a populated-collection run of the message idempotency index on a representative disposable MongoDB replica set.
+- Phase 7 implementation is complete locally. Reconnect recovery hides stale live chat until current conversation list, selected descriptor, history, profile and block policy refresh; encrypted outbox replay waits for browser availability and synchronized recovery, then keeps server authorization and idempotency checks per send. Verification passed: client/server Node suites 75/75 and 42/42, both production builds, standalone client TypeScript, focused ESLint (0 errors, 3 existing warnings), Chromium session/IndexedDB/history/synchronization 14/14, protected-shell 1/1 and `git diff --check`. No deployment was performed. See `docs/OFFLINE_PROGRESS.md`.
+- Disposable Linux MongoDB 8.0.40 passed populated index creation, unchanged legacy documents and conversation summary, sender-scoped duplicate rejection, and actual outbox TTL cleanup. The earlier Windows fixture failure no longer blocks local verification.
+- Production approval, target topology and duplicate preflight, Render secret provisioning and both production indexes remain pending. See `docs/OFFLINE_PRODUCTION_ROLLOUT.md`. Production systems were untouched.
 
 ## Phase 5 private chat cache
 
 - The Phase 3 and Phase 4 baseline is committed separately as `4d56e24` and `ee1ff6a`. The final tree matches the original combined commit `15b89a8`, retained on a local backup branch.
 - Phase 5 uses the approved, explicitly saved offline snapshot policy. IndexedDB v2 stores one bounded encrypted snapshot per account transition. Its non-extractable key stays in the visible verified document, and access expires within 24 hours or at credential expiration, whichever comes first. Reload fails closed. Recovery discards the old snapshot and refreshes from the server. See `docs/OFFLINE_PROGRESS.md`.
 - Interrupted IndexedDB cleanup survives a document restart through an opaque transition marker. The Chromium regression verified that cleanup resumes after storage becomes available and preserves both the eligible transition and an unrelated partition.
-- Production deployment remains blocked on a populated-collection run of the message idempotency index on a representative disposable MongoDB replica set.
 - Phase 5 finished local verification. The full Node suites passed (74 client and 38 server), along with both production builds, standalone TypeScript, focused ESLint, the protected shell and both Chromium fixtures.
 
 ## Phase 3 and Phase 4 acceptance

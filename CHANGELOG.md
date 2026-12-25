@@ -15,6 +15,7 @@ in this file.
 - AGENTS.md with development guidelines.
 
 ### Changed
+- Gate private chat visibility and durable outbox replay on completed reconnect authorization and current server-state recovery.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed

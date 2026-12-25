@@ -28,6 +28,16 @@ export default function ChatPage() {
   const snapshot = useStore(offlineSnapshotStore);
   const lastDeliveryTarget = useRef<{ id: string; label: string } | null>(null);
   const pendingSubmission = useRef<MessageSubmission | null>(null);
+  const synchronizationFence = useRef(connectivity.recovery !== "synchronized" || connectivity.browser === "offline");
+  useEffect(() => {
+    return connectivityStore.subscribe((state, previous) => {
+      if (state.browser === "offline" || state.connectionEpoch !== previous.connectionEpoch ||
+          (state.socket !== "connected" && state.recovery !== "synchronized")) synchronizationFence.current = true;
+      if (state.recovery === "synchronized" && previous.recovery !== "synchronized" && state.browser !== "offline") {
+        synchronizationFence.current = false;
+      }
+    });
+  }, []);
   useEffect(() => {
     const scope = captureSession();
     if (scope) return startOutbox(scope);
@@ -189,7 +199,7 @@ export default function ChatPage() {
     {(connectivity.recovery === "incomplete" || connectivity.socket !== "connected") && <button type="button" className="underline shrink-0" onClick={retryChatRecovery}>Retry</button>}
   </div>;
 
-  if (offline || snapshot.awaitingRecovery) {
+  if (offline || snapshot.awaitingRecovery || synchronizationFence.current) {
     const rows = offline && canDisplaySnapshot() ? snapshot.messages : null;
     return (
       <main className="mx-auto flex h-[100dvh] max-w-2xl flex-col gap-4 overflow-y-auto p-6">
@@ -197,8 +207,9 @@ export default function ChatPage() {
         <p role="status" className="text-sm text-muted-foreground">
           {offline
             ? "Offline snapshots may not reflect remote changes. Sending is paused."
-            : "Checking conversation access and refreshing messages before showing chat."}
+            : connectivity.recoveryError ?? "Checking conversation access and refreshing messages before showing chat."}
         </p>
+        <MessageOutbox />
         <div className="flex gap-4 text-sm">
           {snapshot.status === "saved" && <button type="button" className="underline" onClick={discardOfflineSnapshot}>Remove snapshot</button>}
           {!offline && <button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button>}
@@ -217,7 +228,7 @@ export default function ChatPage() {
     );
   }
 
-  if (!user && (connectivity.recovery === "incomplete" || connectivity.recovery === "synchronized")) {
+  if (!user && connectivity.recovery === "synchronized") {
     return <div className="grid h-[100dvh] place-content-center gap-3 text-center"><p>Unable to load chat.</p><button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button></div>;
   }
   if ((isLoading && !conversations.length) || !user) {
