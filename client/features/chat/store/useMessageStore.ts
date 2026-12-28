@@ -14,6 +14,7 @@ interface MessageState {
     error: string | null;
     fetchMessages: (conversationId: string) => Promise<void>;
     recoverHistory: (conversationId: string, signal: AbortSignal) => Promise<void>;
+    reconcilePending: (conversationId: string) => Promise<void>;
     invalidateHistories: (selected: string | null) => void;
     forgetHistory: (conversationId: string) => void;
     fetchOlderMessages: (conversationId: string) => Promise<void>;
@@ -95,11 +96,12 @@ function observe(id: string, messageId: string, update: Observation) {
 }
 
 export const useMessageStore = create<MessageState>((set, get) => {
-    async function loadHistory(id: string, older: boolean, recoverySignal?: AbortSignal) {
+    async function loadHistory(id: string, older: boolean, recoverySignal?: AbortSignal, pendingOnly = false) {
         const scope = captureSession();
         const selected = () => useConversationStore.getState().selectedConversationId === id;
         if (!scope || !isCurrentSession(scope) || !id || !selected()) return;
         const history = get().history[id] ?? initialHistory;
+        if (pendingOnly && active) return;
         if (active?.id === id && (older || history.loading === "initial") && !recoverySignal) return;
         const cursor = older ? history.nextCursor : undefined;
         if (older && (!history.hasMore || !cursor || history.stale)) return;
@@ -112,7 +114,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
         if (recoverySignal?.aborted) abort();
         const ownsRequest = () => isCurrentSession(scope) && selected() && active?.request === request &&
             !request.controller.signal.aborted;
-        set(state => ({
+        if (!pendingOnly) set(state => ({
             isLoading: !older,
             error: null,
             history: { ...state.history, [id]: { ...history, loading: older ? "older" : "initial", olderError: null } },
@@ -123,13 +125,22 @@ export const useMessageStore = create<MessageState>((set, get) => {
             });
             let page = await read();
             if (!ownsRequest()) return;
-            if (request.overflow && !recoverySignal) {
+            if (request.overflow && !recoverySignal && !pendingOnly) {
                 request.observations.clear();
                 request.overflow = false;
                 page = await read();
                 if (!ownsRequest()) return;
             }
             if (request.overflow) throw new Error("Chat changed while loading history. Please retry.");
+            if (pendingOnly) {
+                for (const row of page.messages) {
+                    const observation = request.observations.get(row._id);
+                    if (!observation?.removed && String(row.conversationId) === id) {
+                        get().addMessage(redactWithdrawn({ ...row, ...observation?.patch }, id, request.observations), true);
+                    }
+                }
+                return;
+            }
             if (recoverySignal && page.messages.some(row => {
                 const patch = request.observations.get(row._id)?.patch;
                 return patch && patch.content !== undefined && patch.isUnsent !== true && patch.content !== (row as any).content;
@@ -208,6 +219,13 @@ export const useMessageStore = create<MessageState>((set, get) => {
             const failure = normalizeApiError(error);
             if (failure.kind === "cancelled") return;
             if (failure.status === 403 || failure.status === 404) invalidateOfflineSnapshot();
+            if (pendingOnly) {
+                if (failure.status === 403 || failure.status === 404) {
+                    get().forgetHistory(id);
+                    if (selected()) useConversationStore.getState().setSelectedConversationId(null);
+                }
+                return;
+            }
             if (failure.status === 404) {
                 set(state => {
                     const messages = { ...state.messages };
@@ -226,8 +244,10 @@ export const useMessageStore = create<MessageState>((set, get) => {
             if (recoverySignal) throw failure;
         } finally {
             recoverySignal?.removeEventListener("abort", abort);
-            if (ownsRequest()) get().cancelHistory(id);
-            else if (active?.request === request) get().cancelHistory(id);
+            if (active?.request === request) {
+                if (pendingOnly) active = undefined;
+                else get().cancelHistory(id);
+            }
         }
     }
 
@@ -238,6 +258,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
         error: null,
         fetchMessages: id => loadHistory(id, false),
         recoverHistory: (id, signal) => loadHistory(id, false, signal),
+        reconcilePending: id => loadHistory(id, false, undefined, true),
         invalidateHistories: () => {
             get().cancelHistory();
             set(state => ({ history: Object.fromEntries(Object.entries(state.history).map(([id, history]) =>

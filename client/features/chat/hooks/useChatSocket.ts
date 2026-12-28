@@ -111,7 +111,11 @@ export const useChatSocket = (
 
     const onMessageFailed = (data: any) => {
       if (!isCurrentSession(scope)) return;
-      updatePending(data.tempId, data.code === "MESSAGE_ID_CONFLICT" ? "failed" : "unknown");
+      if (data.code === "MESSAGE_ID_CONFLICT" || data.code === "MESSAGE_INDEX_UNAVAILABLE") {
+        updatePending(data.tempId, "failed");
+      } else {
+        reconcileUnconfirmed(data.tempId);
+      }
     };
 
     const onRateLimited = (data: { event: string; tempId?: string }) => {
@@ -312,7 +316,7 @@ export const useChatSocket = (
     undispatched.current = null;
     useMessageStore.getState().addMessage(optimisticMessage);
     useConversationStore.getState().updateConversationFromMessage(optimisticMessage);
-    sessionTimeout(scope, () => updatePending(tempId, "unknown"), 15_000);
+    sessionTimeout(scope, () => reconcileUnconfirmed(tempId), 15_000);
     return true;
   };
 
@@ -345,6 +349,11 @@ export const useChatSocket = (
   return { sendMessage, startTyping };
 };
 
+function reconcileUnconfirmed(tempId: string) {
+  const id = updatePending(tempId, "unknown");
+  if (id && navigator.onLine !== false) void useMessageStore.getState().reconcilePending(id);
+}
+
 function updatePending(tempId: string, status: "unknown" | "failed") {
   const store = useMessageStore.getState();
   for (const [id, messages] of Object.entries(store.messages)) {
@@ -352,7 +361,7 @@ function updatePending(tempId: string, status: "unknown" | "failed") {
       (message.status === "sending" || message.status === "unknown"));
     if (pending) {
       store.updateMessage(id, tempId, { status });
-      return;
+      return id;
     }
   }
 }

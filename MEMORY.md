@@ -2,6 +2,8 @@
 
 ## Current milestone — offline production rollout preparation
 
+- Offline acceptance fixes retain the verified chat across ordinary tab switches, use canonical history to confirm ambiguous online sends, and keep transient key provisioning failures from discarding recoverable queue entries. A read-only metadata check found the configured database has the outbox TTL index but lacks the required message idempotency index. Local secret format is valid. The live key endpoint still needs an authenticated acceptance check. See `docs/OFFLINE_PROGRESS.md`.
+
 - Local `npm start` authentication can use loopback HTTP with the server-only `CHATSPARK_LOCAL_HTTP=1` opt-in and both configured URLs on loopback. Vercel continues to require HTTPS. The focused gateway and OAuth regression suites passed 20/20. See `docs/CREDENTIAL_HANDOFF_DEPLOYMENT.md` for the local launch command.
 
 - Phase 7 implementation is complete locally. Reconnect recovery hides stale live chat until current conversation list, selected descriptor, history, profile and block policy refresh; encrypted outbox replay waits for browser availability and synchronized recovery, then keeps server authorization and idempotency checks per send. Verification passed: client/server Node suites 75/75 and 42/42, both production builds, standalone client TypeScript, focused ESLint (0 errors, 3 existing warnings), Chromium session/IndexedDB/history/synchronization 14/14, protected-shell 1/1 and `git diff --check`. No deployment was performed. See `docs/OFFLINE_PROGRESS.md`.

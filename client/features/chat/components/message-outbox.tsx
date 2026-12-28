@@ -6,7 +6,7 @@ import { createMessageSubmission, type MessageSubmission } from "../utils/messag
 import { dismissOutboxEntry, enqueueOutboxMessage, outboxStore } from "../services/outbox";
 
 export function MessageOutbox({ offlineTarget }: { offlineTarget?: { id: string; label: string } | null }) {
-    const { entries, ready, notice } = useStore(outboxStore);
+    const { entries, ready, notice, keyNotice } = useStore(outboxStore);
     const [draft, setDraft] = useState("");
     const [saving, setSaving] = useState(false);
     const previous = useRef<MessageSubmission | null>(null);
@@ -44,7 +44,7 @@ export function MessageOutbox({ offlineTarget }: { offlineTarget?: { id: string;
                     </button>
                 </form>
             )}
-            {offlineTarget && !ready && <p role="status">Offline delivery is unavailable until this session provisions its protected key online.</p>}
+            {offlineTarget && !ready && <p role="status">{keyNotice || "Connect to the internet before using offline sending."}</p>}
             {notice && <p role="status">{notice}</p>}
             {entries.map(entry => (
                 <div key={entry.id} className="flex items-center justify-between gap-3">

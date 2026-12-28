@@ -25,6 +25,9 @@ import {
   ImageIcon,
   Check,
   CheckCheck,
+  CircleAlert,
+  CircleHelp,
+  Download,
   Sparkles,
   ArrowLeft,
   Clock,
@@ -66,6 +69,7 @@ interface ChatWindowLayoutProps {
   onKeyDown: (e: React.KeyboardEvent) => void
   onBack?: () => void
   onDeleteChat?: () => void
+  offlineSnapshotAction?: { label: string; run: () => void; disabled?: boolean }
   onLoadOlder?: () => void
   isLoadingOlder?: boolean
   hasMore?: boolean
@@ -102,6 +106,7 @@ export function ChatWindow({
   onKeyDown,
   onBack,
   onDeleteChat,
+  offlineSnapshotAction,
   onLoadOlder,
   isLoadingOlder,
   hasMore,
@@ -194,10 +199,16 @@ export function ChatWindow({
           {/* <Button variant="ghost" size="icon" className="h-9 w-9 rounded-lg text-muted-foreground"><Phone className="h-4 w-4" /></Button>
           <Button variant="ghost" size="icon" className="h-9 w-9 rounded-lg text-muted-foreground"><Video className="h-4 w-4" /></Button> */}
           <DropdownMenu>
-            <DropdownMenuTrigger className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "h-9 w-9 rounded-lg text-muted-foreground")}>
+            <DropdownMenuTrigger aria-label="Conversation options" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "h-9 w-9 rounded-lg text-muted-foreground")}>
               <MoreHorizontal className="h-4 w-4" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuContent align="end" className="min-w-44">
+              {offlineSnapshotAction && (
+                <DropdownMenuItem onClick={offlineSnapshotAction.run} disabled={offlineSnapshotAction.disabled}>
+                  <Download className="mr-2 size-4" />
+                  {offlineSnapshotAction.label}
+                </DropdownMenuItem>
+              )}
               {isBlockedByMe ? (
                 <DropdownMenuItem
                   onClick={onUnblockUser}
@@ -657,9 +668,9 @@ const MessageItem = memo(({
             {message.isSent && !message.isUnsent && (
               <span className={cn(message.status === "read" ? "text-primary" : "text-muted-foreground")}>
                 {message.status === "unknown" ? (
-                  <span>Delivery unknown</span>
+                  <CircleHelp role="img" aria-label="Delivery unknown" className="size-3"><title>Delivery unknown</title></CircleHelp>
                 ) : message.status === "failed" ? (
-                  <span>Send failed</span>
+                  <CircleAlert role="img" aria-label="Send failed" className="size-3 text-destructive"><title>Send failed</title></CircleAlert>
                 ) : message.status === "read" ? (
                   <CheckCheck className="h-3 w-3" />
                 ) : message.status === "sending" ? (

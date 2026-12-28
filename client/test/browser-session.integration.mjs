@@ -435,10 +435,12 @@ test("Chromium keeps a visible message anchored while older history and a live m
     let newestReads;
     let socket;
     let sent;
+    let historyConfirmation;
     let snapshotWithdrawn = false;
     let snapshotAccessRevoked = false;
     let outboxEnabled = false;
     let outboxKeyCalls = 0;
+    let outboxKeySuccesses = 0;
     const outboxDeliveries = [];
     const pendingInfo = new Map();
     const server = createServer((req, res) => {
@@ -462,6 +464,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         if (pathname === "/api/gateway/auth/outbox-key") {
             outboxKeyCalls++;
             if (!outboxEnabled) { res.statusCode = 503; return send({ code: "OUTBOX_UNCONFIGURED" }); }
+            outboxKeySuccesses++;
             return send({ key: Buffer.alloc(32, 7).toString("base64"), expiresAt: identity.expiresAt });
         }
         if (pathname === "/api/gateway/messages/outbox") {
@@ -498,7 +501,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
             newestReads++;
             const messages = rows(51, 100);
             if (snapshotWithdrawn) messages[49] = { ...messages[49], isUnsent: true, content: "" };
-            const respond = () => send({ messages, hasMore: true, nextCursor: { createdAt, id: row(51)._id } });
+            if (historyConfirmation) { messages.shift(); messages.push(historyConfirmation); }
+            const respond = () => send({ messages, hasMore: true, nextCursor: { createdAt, id: messages[0]._id } });
             if (!holdNewest) return respond();
             releaseNewest = () => { holdNewest = false; respond(); };
             return;
@@ -553,10 +557,12 @@ test("Chromium keeps a visible message anchored while older history and a live m
         holdOlder = true;
         newestReads = 0;
         sent = undefined;
+        historyConfirmation = undefined;
         snapshotWithdrawn = false;
         snapshotAccessRevoked = false;
-        outboxEnabled = run === 1;
+        outboxEnabled = false;
         outboxKeyCalls = 0;
+        outboxKeySuccesses = 0;
         const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {
             init, ready: 'document.body?.innerText.includes("@peer")',
             cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
@@ -613,6 +619,30 @@ test("Chromium keeps a visible message anchored while older history and a live m
         assert.equal(after.text, before.text);
         assert.equal(after.id, before.id);
         assert.ok(Math.abs(after.top - before.top) < 8, JSON.stringify({ before, after }));
+        const readsBeforeFocus = newestReads;
+        const scrollBeforeFocus = await page(`
+            window.focusDraft = document.querySelector("textarea");
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(focusDraft, "retained focus draft");
+            focusDraft.dispatchEvent(new Event("input", { bubbles: true }));
+            Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+            document.dispatchEvent(new Event("visibilitychange"));
+            scroller.scrollTop
+        `);
+        await page(`
+            delete document.visibilityState;
+            document.dispatchEvent(new Event("visibilitychange"));
+            window.dispatchEvent(new Event("focus"));
+            true
+        `);
+        assert.equal(await page('document.querySelector("[data-virtuoso-scroller]") === scroller'), true);
+        assert.equal(await page('document.querySelector("textarea") === focusDraft && focusDraft.value === "retained focus draft"'), true);
+        assert.equal(await page("scroller.scrollTop"), scrollBeforeFocus);
+        assert.equal(newestReads, readsBeforeFocus);
+        await page(`
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(focusDraft, "");
+            focusDraft.dispatchEvent(new Event("input", { bubbles: true }));
+            true
+        `);
         await page("scroller.scrollTop = scroller.scrollHeight; true");
         await until(() => page('scroller.innerText.includes("history message 101")'), 150, "Live message visibility");
         assert.equal(await page('(scroller.innerText.match(/history message 101/g) || []).length'), 1);
@@ -664,6 +694,17 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await until(() => page(`Boolean(document.querySelector('[data-message-id="${confirmed._id}"]'))`), 150, "Canonical optimistic confirmation");
         assert.equal(await page(`document.querySelector('[data-message-id="${confirmed._id}"]') === optimisticNode`), true);
         assert.equal(await page('(document.querySelector("[data-virtuoso-scroller]").innerText.match(/optimistic fixture text/g) || []).length'), 1);
+
+        await setDraft("accepted with lost confirmation");
+        await page(`document.querySelector(${JSON.stringify(draft)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); true`);
+        await until(() => sent?.content === "accepted with lost confirmation", 150, "Ambiguous message dispatched");
+        historyConfirmation = { ...row(108), senderId: accountId, content: sent.content,
+            clientMessageId: sent.clientMessageId, createdAt: new Date().toISOString() };
+        socket.emit("message_failed", { tempId: sent.tempId });
+        await until(() => page(`Boolean(document.querySelector('[data-message-id="${historyConfirmation._id}"]'))`),
+            150, "Canonical history confirms the ambiguous submission");
+        assert.equal(await page('document.querySelectorAll("[aria-label=\\"Delivery unknown\\"]").length'), 0);
+        historyConfirmation = undefined;
 
         await setDraft("ordinary text draft");
         await openMenu(confirmed._id, "Edit");
@@ -730,11 +771,23 @@ test("Chromium keeps a visible message anchored while older history and a live m
             await until(() => page('!document.querySelector(\'[role="dialog"]\')'), 150, "Info B closed");
             console.log("Delayed Message Info withdrawal race passed");
 
-            const button = label => `[...document.querySelectorAll("main button")].find(el => el.textContent.trim() === "${label}")`;
+            const snapshotOption = label => `[...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent.trim() === "${label}")`;
+            const snapshotCount = () => page(`new Promise((resolve, reject) => {
+                const open = indexedDB.open("chatspark-offline");
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const count = open.result.transaction("snapshots").objectStore("snapshots").count();
+                    count.onsuccess = () => { open.result.close(); resolve(count.result); };
+                    count.onerror = () => { open.result.close(); reject(count.error); };
+                };
+            })`);
             const save = async () => {
-                await until(() => page(`Boolean(${button("Save this chat for offline viewing")})`), 150, "Snapshot opt-in ready");
-                await page(`${button("Save this chat for offline viewing")}.click(); true`);
-                await until(() => page(`Boolean(${button("Remove offline snapshot")})`), 150, "Snapshot saved");
+                const menu = 'document.querySelector("[aria-label=\\"Conversation options\\"]")';
+                await until(() => page(`Boolean(${menu})`), 150, "Conversation options ready");
+                await page.mouse(menu, true);
+                await until(() => page(`Boolean(${snapshotOption("Save this chat for offline viewing")})`), 150, "Snapshot opt-in ready");
+                await page.mouse(snapshotOption("Save this chat for offline viewing"), true);
+                await until(async () => await snapshotCount() === 1, 150, "Snapshot saved");
             };
             const network = available => page(`
                 Object.defineProperty(navigator, "onLine", { configurable: true, value: ${available} });
@@ -768,8 +821,28 @@ test("Chromium keeps a visible message anchored while older history and a live m
             })`);
             assert.deepEqual(stored, { keys: ["accountId", "ciphertext", "id", "iv", "snapshotId", "transitionId"],
                 encrypted: true, containsText: false });
-            await page("dispatchEvent(new Event('online')); true");
-            await until(() => outboxKeyCalls > 0, 150, "Outbox key provisioned online");
+            await page(`
+                Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+                Object.defineProperty(document, "hidden", { configurable: true, value: true });
+                document.dispatchEvent(new Event("visibilitychange"));
+                true
+            `);
+            await until(async () => await snapshotCount() === 0, 150, "Private snapshot retired when hidden");
+            await page(`
+                delete document.visibilityState;
+                delete document.hidden;
+                document.dispatchEvent(new Event("visibilitychange"));
+                true
+            `);
+            await save();
+            assert.ok(outboxKeyCalls > 0, "The online worker attempted key provisioning");
+            assert.equal(outboxKeySuccesses, 0);
+            assert.equal(await page(`Boolean(document.querySelector('[aria-label="Message outbox"]'))`), false);
+            outboxEnabled = true;
+            await until(async () => {
+                await page("dispatchEvent(new Event('focus')); true");
+                return outboxKeySuccesses > 0;
+            }, 150, "Outbox key provisioned after server configuration became available");
             await network(false);
             await until(() => page('document.querySelector("main ul")?.innerText.includes("history message 100")'), 150, "Authorized snapshot shown offline");
             assert.equal(await page('document.querySelector("main")?.innerText.includes("may not reflect remote changes")'), true);

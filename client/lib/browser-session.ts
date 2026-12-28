@@ -4,7 +4,7 @@ import { clearOfflinePartition, clearRetiredOfflineTransition, type OfflineParti
 import { commitEligible, denials, eligible, invalidateHead, namespace, ownsPending, positive,
     publishDenial, readHead, retire, writeRecord, type Operation, type RecordState } from "./transition-record";
 
-const signInNotice = "Your session is locked. Sign in explicitly to continue.";
+const signInNotice = "Your session ended. Sign in again to continue.";
 const storageNotice = "This tab is locked. The browser could not save session state for future visits.";
 const busyNotice = "Another sign-in operation is pending. Sign in again to start a new attempt.";
 const lockName = namespace + "credentials";
@@ -133,6 +133,7 @@ function denyVerified(id: string) {
 }
 
 function lockedNotice(record: RecordState | null) {
+    if (!record) return undefined;
     if (record?.op === "logout") return record.phase === "confirmed"
         ? "You are signed out on this browser. The server confirmed sign-out."
         : "You are signed out on this browser. Server sign-out is unconfirmed. Sign in explicitly to continue.";
@@ -143,30 +144,53 @@ function lockedNotice(record: RecordState | null) {
 export async function reconcile(force = false) {
     if (!attached) return;
     let controller: AbortController | undefined;
+    let retained: SessionScope | null = null;
     try {
         const record = eligible();
         if (offlineOwner && record?.id !== offlineOwner.transitionId) retireOfflineStorage();
         resumeOfflinePurges();
-        if (document.visibilityState === "hidden") return;
         if (!record || blockedId === record.id || !navigator.locks) {
             lock(lockedNotice(readHead()));
             return;
         }
         const state = sessionStore.getState();
-        if (state.verifiedTransition === record.id && !force) return;
+        if (state.verifiedTransition === record.id) {
+            if (state.expiresAt !== null && state.expiresAt <= Date.now()) {
+                endCurrentSession(signInNotice);
+                return;
+            }
+            retained = captureSession();
+        }
+        if (document.visibilityState === "hidden") {
+            if (!retained && state.status === "active") lock(signInNotice);
+            return;
+        }
+        if (retained) {
+            document.documentElement.setAttribute("data-private-visible", "");
+            if (!force) return;
+        }
         if (verifyingId === record.id) return;
-        lock();
+        if (!retained) lock();
         controller = verification = new AbortController();
         verifyingId = record.id;
-        sessionStore.setState({ status: "verifying" });
+        if (!retained) sessionStore.setState({ status: "verifying" });
         const result = await identity(controller.signal);
-        if (controller.signal.aborted || document.hidden || eligible()?.id !== record.id) return;
-        if (!result || result.transitionId !== record.id) {
+        if (controller.signal.aborted || (retained && !isCurrentSession(retained))) return;
+        try {
+            if (eligible()?.id !== record.id) {
+                if (retained) lock(signInNotice);
+                return;
+            }
+        } catch { storageFailure(record.id); return; }
+        if (!result || result.transitionId !== record.id || (retained &&
+            (result.accountId !== retained.accountId || result.issuance !== retained.issuance))) {
             lock(signInNotice);
             denyVerified(record.id);
             return;
         }
+        if (document.hidden && !retained) return;
         lastVerified = Date.now();
+        if (retained) return;
         const nextOwner = { accountId: result.accountId, transitionId: record.id };
         retireOfflineStorage(nextOwner);
         offlineOwner = nextOwner;
@@ -179,7 +203,7 @@ export async function reconcile(force = false) {
     } catch {
         if (!controller && document.visibilityState === "hidden") return;
         if (!controller) storageFailure(blockedId ?? sessionStore.getState().verifiedTransition ?? "");
-        else if (!controller.signal.aborted) {
+        else if (!controller.signal.aborted && !retained) {
             lock("Authentication is temporarily unavailable.");
             sessionStore.setState({ status: "unavailable" });
         }
@@ -211,7 +235,10 @@ export function mountCoordination() {
     };
     const hide = () => lock();
     const depart = () => { documentEpoch++; hide(); };
-    const visibility = () => document.visibilityState === "hidden" ? hide() : resume();
+    const visibility = () => {
+        if (document.visibilityState === "hidden") document.documentElement.removeAttribute("data-private-visible");
+        else resume();
+    };
     const show = (event: PageTransitionEvent) => { void reconcile(event.persisted); };
     window.addEventListener("storage", storage);
     window.addEventListener("focus", resume);

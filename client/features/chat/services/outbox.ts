@@ -11,7 +11,7 @@ import type { MessageSubmission } from "../utils/messageSubmission";
 const wakeKey = "chatspark.offline.outbox-wake";
 const maxMessageLength = 10_000;
 const mongoId = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{24}$/.test(value);
-export const outboxStore = createStore(() => ({ entries: [] as OutboxEntry[], ready: false, notice: "" }));
+export const outboxStore = createStore(() => ({ entries: [] as OutboxEntry[], ready: false, notice: "", keyNotice: "" }));
 
 type ActiveOutbox = {
     enqueue: (submission: MessageSubmission, stillSelected: () => boolean) => Promise<boolean>;
@@ -43,6 +43,7 @@ export function startOutbox(scope: SessionScope) {
     let busy = false;
     let needsWake = false;
     let keyDenied = false;
+    let keyRetryAt = 0;
 
     function notify() {
         try { localStorage.setItem(wakeKey, crypto.randomUUID()); } catch { /* Delivery still has the Web Lock. */ }
@@ -62,7 +63,7 @@ export function startOutbox(scope: SessionScope) {
 
     async function provision() {
         if (key && Date.now() < deadline) return true;
-        if (keyDenied || !online() || !owns()) return false;
+        if (keyDenied || Date.now() < keyRetryAt || !online() || !owns()) return false;
         try {
             const result = await api.post<unknown, { key?: string; expiresAt?: number }>("/auth/outbox-key", {}, request);
             const ceiling = sessionStore.getState().expiresAt;
@@ -81,17 +82,21 @@ export function startOutbox(scope: SessionScope) {
                 if (!owns()) return;
                 key = undefined;
                 keyDenied = true;
-                outboxStore.setState({ ready: false, notice: "The offline delivery key expired." });
+                outboxStore.setState({ ready: false, keyNotice: "Sign in again online to set up offline sending." });
                 wake();
             }, deadline - Date.now());
-            outboxStore.setState({ ready: true, notice: "" });
+            outboxStore.setState({ ready: true, keyNotice: "" });
             return true;
         } catch (error) {
             if (owns()) {
                 const failure = normalizeApiError(error);
-                keyDenied = failure.backendCode === "OUTBOX_UNCONFIGURED" ||
-                    failure.backendCode === "OUTBOX_SESSION_UNAVAILABLE" || !failure.transient;
-                outboxStore.setState({ ready: false, notice: "The offline delivery key is unavailable." });
+                keyDenied = failure.backendCode === "OUTBOX_SESSION_UNAVAILABLE";
+                keyRetryAt = Date.now() + Math.max(5000, failure.retryAfterMs ?? 0);
+                const keyNotice = failure.backendCode === "OUTBOX_UNCONFIGURED"
+                    ? "Offline sending is not configured on this server. Send when you’re back online."
+                    : keyDenied ? "Sign in again online to set up offline sending."
+                    : "Offline sending couldn’t be set up. Reconnect and try again.";
+                outboxStore.setState({ ready: false, keyNotice });
             }
             return false;
         }
@@ -164,11 +169,11 @@ export function startOutbox(scope: SessionScope) {
             await refresh();
             if (!owns()) return;
             const ready = await provision();
-            const pending = outboxStore.getState().entries.some(row => row.state === "queued" || row.state === "sending");
-            if (!pending) return;
+            const pending = outboxStore.getState().entries.filter(row => row.state === "queued" || row.state === "sending");
+            if (!pending.length) return;
             const connectivity = connectivityStore.getState();
             if (connectivity.browser !== "available" || connectivity.recovery !== "synchronized") return;
-            if (!ready && !keyDenied) {
+            if (!ready && !keyDenied && !pending.some(row => row.expiresAt <= Date.now())) {
                 if (online()) next = 5000;
                 return;
             }
@@ -176,9 +181,10 @@ export function startOutbox(scope: SessionScope) {
                 if (!held || !owns()) { next = 1500; return; }
                 const result = await readOutbox(scope);
                 if (!result.ok || !owns()) return;
-                const entry = result.value.find(row => row.state === "queued" || row.state === "sending");
+                const entry = result.value.find(row => (row.state === "queued" || row.state === "sending") &&
+                    (ready || keyDenied || row.expiresAt <= Date.now()));
                 if (!entry) return;
-                if (keyDenied) {
+                if (keyDenied || entry.expiresAt <= Date.now()) {
                     await writeOutboxEntry(scope, { ...entry, state: "failed",
                         failure: entry.expiresAt <= Date.now() ? "expired" : "unrecoverable", sealed: undefined });
                 } else {
@@ -255,6 +261,7 @@ export function startOutbox(scope: SessionScope) {
         key = undefined;
         stopWatching();
         window.removeEventListener("online", wake);
+        window.removeEventListener("focus", wake);
         window.removeEventListener("storage", storage);
         scope.signal.removeEventListener("abort", stop);
         if (active === owner) {
@@ -264,6 +271,7 @@ export function startOutbox(scope: SessionScope) {
     };
     scope.signal.addEventListener("abort", stop, { once: true });
     window.addEventListener("online", wake);
+    window.addEventListener("focus", wake);
     window.addEventListener("storage", storage);
     wake();
     return stop;

@@ -93,12 +93,14 @@ export async function saveOfflineSnapshot(conversationId: string, stillSelected:
         scope.signal.addEventListener("abort", discardOfflineSnapshot, { once: true });
         window.addEventListener("storage", storage);
         window.addEventListener("focus", verify);
+        document.addEventListener("visibilitychange", verify);
         const timeout = setTimeout(() => { if (current === candidate) discardOfflineSnapshot(); }, expiresAt - started);
         candidate.dispose = () => {
             clearTimeout(timeout);
             scope.signal.removeEventListener("abort", discardOfflineSnapshot);
             window.removeEventListener("storage", storage);
             window.removeEventListener("focus", verify);
+            document.removeEventListener("visibilitychange", verify);
         };
         offlineSnapshotStore.setState({ status: "saving" });
         const signal = AbortSignal.any([scope.signal, candidate.controller.signal]);

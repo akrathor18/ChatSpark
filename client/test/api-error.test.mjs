@@ -347,6 +347,36 @@ test("logout locks before I/O and a network failure leaves recovery explicit", a
 const { mountCoordination, credentialOperation, finishOAuth, reconcile } = await import("../lib/browser-session.ts");
 const { eligible, publishDenial, writeRecord, readHead, namespace } = await import("../lib/transition-record.ts");
 
+test("tab visibility and same-session verification preserve private state, but denial still fences it", async t => {
+    const id = crypto.randomUUID();
+    setupBrowser(id);
+    sessionStore.setState(sessionStore.getInitialState(), true);
+    const answer = { accountId, isOnboarded: true, issuance: crypto.randomUUID(), transitionId: id };
+    const read = t.mock.method(globalThis, "fetch", async () => Response.json(answer));
+    const stop = mountCoordination();
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        const scope = captureSession();
+        assert.ok(scope);
+        useConversationStore.getState().setSelectedConversationId("A");
+        document.visibilityState = "hidden";
+        document.dispatchEvent(new Event("visibilitychange"));
+        assert.equal(scope.signal.aborted, false);
+        document.visibilityState = "visible";
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+        assert.equal(read.mock.callCount(), 1);
+        await reconcile(true);
+        assert.deepEqual(captureSession(), scope);
+        assert.equal(useConversationStore.getState().selectedConversationId, "A");
+        document.visibilityState = "hidden";
+        publishDenial(crypto.randomUUID(), id);
+        await reconcile();
+        assert.equal(scope.signal.aborted, true);
+        assert.equal(useConversationStore.getState().selectedConversationId, null);
+    } finally { stop(); }
+});
+
 test("malformed notifications are ignored and stale or duplicate notifications read current eligibility", async t => {
     const id = crypto.randomUUID();
     setupBrowser(id);
@@ -685,6 +715,25 @@ test("history recovers a dispatched send by its client message ID without replay
     assert.deepEqual(getHistory().messages.A, [{ ...row, tempId: "retained-key" }]);
     assert.equal(http.mock.callCount(), 1);
     assert.equal(http.mock.calls[0].arguments[0].method, "get");
+});
+
+test("confirmation-only history reconciles a canonical send without replacing loaded rows or marking unmatched sends sent", async t => {
+    selectHistory("A");
+    const key = crypto.randomUUID();
+    const pending = { conversationId: "A", senderId: accountId, clientMessageId: key, tempId: "optimistic", status: "unknown" };
+    const unmatched = { ...pending, clientMessageId: crypto.randomUUID(), tempId: "unmatched" };
+    const existing = historyRows(1, 50);
+    const canonical = historyRow(51, { senderId: accountId, clientMessageId: key, status: "sent" });
+    const http = mockHistoryAdapter(t, async config => historyResponse(historyPage(existing, true), config));
+    await getHistory().fetchMessages("A");
+    const pagination = getHistory().history.A;
+    getHistory().addMessage(pending);
+    getHistory().addMessage(unmatched);
+    http.mock.mockImplementation(async config => historyResponse(historyPage([canonical, historyRow(52)]), config));
+    await getHistory().reconcilePending("A");
+    assert.deepEqual(getHistory().messages.A, [...existing, { ...canonical, tempId: pending.tempId }, unmatched]);
+    assert.strictEqual(getHistory().history.A, pagination);
+    assert.equal(http.mock.calls[1].arguments[0].method, "get");
 });
 
 test("older-page errors retry the same cursor and definitive access errors clear only its history", async t => {

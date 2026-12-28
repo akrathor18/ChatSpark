@@ -53,6 +53,7 @@ interface ChatContainerProps {
     onTyping?: () => void
     onBack?: () => void
     onDeleteChat?: () => void
+    offlineSnapshotAction?: { label: string; run: () => void; disabled?: boolean }
     isBlockedByMe?: boolean
     isBlockedMe?: boolean
     onBlockUser?: () => void
@@ -69,6 +70,7 @@ export function ChatContainer({
     onTyping,
     onBack,
     onDeleteChat,
+    offlineSnapshotAction,
     isBlockedByMe,
     isBlockedMe,
     onBlockUser,
@@ -323,6 +325,7 @@ export function ChatContainer({
                 onKeyDown={handleKeyDown}
                 onBack={onBack}
                 onDeleteChat={onDeleteChat}
+                offlineSnapshotAction={offlineSnapshotAction}
                 onLoadOlder={handleLoadOlder}
                 isLoadingOlder={pagination?.loading === "older"}
                 hasMore={pagination?.hasMore ?? false}
