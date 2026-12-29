@@ -109,17 +109,25 @@ export const useChatSocket = (
       });
     };
 
-    const onMessageFailed = (data: any) => {
+    const onMessageFailed = (data: { tempId?: string; code?: string }) => {
       if (!isCurrentSession(scope)) return;
-      if (data.code === "MESSAGE_ID_CONFLICT" || data.code === "MESSAGE_INDEX_UNAVAILABLE") {
-        updatePending(data.tempId, "failed");
-      } else {
-        reconcileUnconfirmed(data.tempId);
+      switch (data.code) {
+        case "MESSAGE_INDEX_UNAVAILABLE":
+          updatePending(data.tempId, "failed", "Message service needs maintenance. Contact support before retrying.", data.code);
+          break;
+        case "MESSAGE_ID_CONFLICT":
+        case "MESSAGE_REJECTED":
+          updatePending(data.tempId, "failed", "Send rejected. Refresh the conversation and check access or the reply before trying again.", data.code);
+          break;
+        default:
+          if (data.tempId) reconcileUnconfirmed(data.tempId, data.code);
       }
     };
 
     const onRateLimited = (data: { event: string; tempId?: string }) => {
-      if (isCurrentSession(scope) && data.event === "send_message" && data.tempId) updatePending(data.tempId, "failed");
+      if (isCurrentSession(scope) && data.event === "send_message") {
+        updatePending(data.tempId, "failed", "Too many messages. Wait a few seconds before trying again.", "RATE_LIMITED");
+      }
     };
 
     const onUserOnline = ({ userId }: any) => {
@@ -148,7 +156,9 @@ export const useChatSocket = (
       useConversationStore.getState().resetTyping();
       for (const messages of Object.values(useMessageStore.getState().messages)) {
         for (const message of messages) {
-          if (message.tempId && message.status === "sending") updatePending(message.tempId, "unknown");
+          if (message.tempId && message.status === "sending") {
+            updatePending(message.tempId, "unknown", "Connection lost during send. Check the conversation after reconnecting.", "SOCKET_DISCONNECTED");
+          }
         }
       }
     };
@@ -198,7 +208,7 @@ export const useChatSocket = (
     const onMessageBlocked = (data: any) => {
       if (!isCurrentSession(scope)) return;
       const { conversationId: convId, tempId } = data;
-      if (convId) updatePending(tempId, "failed");
+      if (convId) updatePending(tempId, "failed", "Sending is blocked in this conversation.", "MESSAGE_BLOCKED");
     };
 
     const onMessageUnsent = (data: any) => {
@@ -349,18 +359,20 @@ export const useChatSocket = (
   return { sendMessage, startTyping };
 };
 
-function reconcileUnconfirmed(tempId: string) {
-  const id = updatePending(tempId, "unknown");
+function reconcileUnconfirmed(tempId: string, code = "MESSAGE_CONFIRMATION_TIMEOUT") {
+  const id = updatePending(tempId, "unknown", "Delivery unconfirmed. Check the conversation before sending again.", code);
   if (id && navigator.onLine !== false) void useMessageStore.getState().reconcilePending(id);
 }
 
-function updatePending(tempId: string, status: "unknown" | "failed") {
+function updatePending(tempId: string | undefined, status: "unknown" | "failed", deliveryIssue: string, code: string) {
+  if (!tempId) return;
   const store = useMessageStore.getState();
   for (const [id, messages] of Object.entries(store.messages)) {
     const pending = messages.find(message => message.tempId === tempId && !message._id &&
       (message.status === "sending" || message.status === "unknown"));
-    if (pending) {
-      store.updateMessage(id, tempId, { status });
+    if (pending && (pending.status !== status || pending.deliveryIssue !== deliveryIssue)) {
+      if (process.env.NODE_ENV === "development") console.warn("Message delivery", { status, code });
+      store.updateMessage(id, tempId, { status, deliveryIssue });
       return id;
     }
   }

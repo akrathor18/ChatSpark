@@ -9,7 +9,7 @@ import { Eye, EyeOff, Mail, Lock, Loader2 } from "lucide-react"
 import OAuthButtons from "@/components/auth/oauth-buttons"
 import { useAuthStore } from "@/store/useAuthStore"
 export default function SignInPage() {
-  const { login, error, isLoading } = useAuthStore()
+  const { login, isLoading } = useAuthStore()
 
   const [showPassword, setShowPassword] = useState(false)
   const [formData, setFormData] = useState({
@@ -40,6 +40,9 @@ export default function SignInPage() {
     const success = await login(formData.email, formData.password)
     if (success) {
       window.location.replace("/chat")
+    } else {
+      const error = useAuthStore.getState().error
+      if (error) setErrors({ submit: error })
     }
   }
 
@@ -126,8 +129,8 @@ export default function SignInPage() {
             {errors.password && (
               <p className="text-xs text-destructive">{errors.password}</p>
             )}
-            {error && (
-              <p className="text-xs text-destructive">{error}</p>
+            {errors.submit && (
+              <p role="alert" className="text-xs text-destructive">{errors.submit}</p>
             )}
           </div>
 

@@ -28,7 +28,7 @@ A socket belongs to a single client session generation. Its authentication ticke
 | `send_message` | Client → Server | `{ conversationId, content, clientMessageId?, tempId?, replyTo? }`. The UUID identifies one logical submission for the authenticated sender. New clients send it on every message. |
 | `receive_message` | Server → Client | One live delivery per eligible socket after creation. Keyed messages carry the UUID only for the sender's account and the temporary ID only to the initiating socket. |
 | `message_confirmed` | Server → Client | An authorized identical retry receives the current canonical DTO and supplied temporary ID only on the requesting socket. This confirmation does not cause recipient delivery, unread increments, notifications or chat restoration. |
-| `message_failed` | Server → Client | `{ tempId, error, code? }` for validation, authorization or write failure. `MESSAGE_ID_CONFLICT` identifies a conflicting UUID reuse. A generic failure can leave delivery uncertain. |
+| `message_failed` | Server → Client | `{ tempId, error, code }`. `MESSAGE_INDEX_UNAVAILABLE` indicates a missing or incompatible submission index. `MESSAGE_ID_CONFLICT` and `MESSAGE_REJECTED` are definite rejections. `MESSAGE_CONFIRMATION_UNAVAILABLE` and `MESSAGE_DELIVERY_UNKNOWN` trigger canonical history reconciliation before resending. |
 | `message_blocked` | Server → Client | `{ conversationId, tempId }` when block status prevents sending. |
 | `unsend_message` | Client → Server | { conversationId, messageId }. Requires current membership and sender ownership. The supplied conversation ID must match the stored message parent. |
 | `unsend_failed` | Server → Client | `{ messageId, error }` on ownership/processing failure. |

@@ -706,6 +706,12 @@ test("Chromium keeps a visible message anchored while older history and a live m
         assert.equal(await page('document.querySelectorAll("[aria-label=\\"Delivery unknown\\"]").length'), 0);
         historyConfirmation = undefined;
 
+        await setDraft("index unavailable fixture");
+        await page(`document.querySelector(${JSON.stringify(draft)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); true`);
+        await until(() => sent?.content === "index unavailable fixture", 150, "Rejected message dispatched");
+        socket.emit("message_failed", { tempId: sent.tempId, code: "MESSAGE_INDEX_UNAVAILABLE" });
+        await until(() => page('scroller.innerText.includes("Contact support before retrying.")'), 150, "Index failure has actionable feedback");
+
         await setDraft("ordinary text draft");
         await openMenu(confirmed._id, "Edit");
         await until(() => page(`Boolean(document.querySelector('[data-message-id="${confirmed._id}"] textarea'))`), 150, "Inline edit opened");
@@ -843,10 +849,16 @@ test("Chromium keeps a visible message anchored while older history and a live m
                 await page("dispatchEvent(new Event('focus')); true");
                 return outboxKeySuccesses > 0;
             }, 150, "Outbox key provisioned after server configuration became available");
+            await setDraft("draft survives reconnect");
+            await page(`window.beforeRecoveryDraft = document.querySelector(${JSON.stringify(draft)}); true`);
             await network(false);
             await until(() => page('document.querySelector("main ul")?.innerText.includes("history message 100")'), 150, "Authorized snapshot shown offline");
             assert.equal(await page('document.querySelector("main")?.innerText.includes("may not reflect remote changes")'), true);
-            assert.equal(await page('Boolean(document.querySelector("textarea:not(#offline-outgoing-message)"))'), false);
+            assert.deepEqual(await page(`({
+                sameComposer: beforeRecoveryDraft === document.querySelector(${JSON.stringify(draft)}),
+                masked: Boolean(beforeRecoveryDraft.closest("[inert]")),
+                visibility: getComputedStyle(beforeRecoveryDraft).visibility,
+            })`), { sameComposer: true, masked: true, visibility: "hidden" });
             await until(() => page('Boolean(document.querySelector("#offline-outgoing-message"))'), 150, "Authorized offline outbox composer");
             await page(`(() => {
                 const input = document.querySelector("#offline-outgoing-message");
@@ -872,11 +884,14 @@ test("Chromium keeps a visible message anchored while older history and a live m
             holdNewest = true;
             await network(true);
             await until(() => newestReads > recoveryBeforeDelivery, 150, "Authorization refresh began before outbox replay");
-            await until(() => page('document.querySelector("main h1")?.innerText === "Revalidating chat"'), 150,
+            await until(() => page('Boolean(document.querySelector("[data-chat-recovery]"))'), 150,
                 "Private chat remains hidden while delivery authorization refreshes");
+            assert.equal(await page('Boolean(beforeRecoveryDraft.closest("[inert]"))'), true);
             assert.equal(outboxDeliveries.length, 0);
             releaseNewest?.();
             await until(() => outboxDeliveries.length === 1, 150, "Queued message replayed after reconnect");
+            assert.equal(await page(`beforeRecoveryDraft === document.querySelector(${JSON.stringify(draft)})`), true);
+            assert.equal(await page('beforeRecoveryDraft.value'), "draft survives reconnect");
             assert.equal(outboxDeliveries[0].content, "durable offline fixture message");
             assert.equal(typeof outboxDeliveries[0].clientMessageId, "string");
             await until(() => page('document.querySelector("[aria-label=\\"Message outbox\\"]")?.innerText.includes("Sent")'), 150, "Canonical confirmation marked sent");
@@ -894,7 +909,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
             snapshotWithdrawn = true;
             await network(true);
             await until(() => newestReads > recoveryReads, 150, "Server revalidation after offline");
-            await until(() => page('document.querySelector("main h1")?.innerText === "Revalidating chat"'), 150,
+            await until(() => page('Boolean(document.querySelector("[data-chat-recovery]"))'), 150,
                 "Private chat remains hidden while synchronization is pending");
             assert.equal(await page('document.body.innerText.includes("history message 100")'), false);
             releaseNewest?.();

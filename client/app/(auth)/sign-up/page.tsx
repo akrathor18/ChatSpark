@@ -10,7 +10,7 @@ import OAuthButtons from "@/components/auth/oauth-buttons"
 import { cn } from "@/lib/utils"
 import { useAuthStore } from "@/store/useAuthStore"
 export default function SignUpPage() {
-  const { register, error, isLoading } = useAuthStore()
+  const { register, isLoading } = useAuthStore()
   const [showPassword, setShowPassword] = useState(false)
   const [formData, setFormData] = useState({
     name: "",
@@ -58,6 +58,9 @@ export default function SignUpPage() {
     const success = await register(formData.name, formData.email, formData.password)
     if (success) {
       window.location.replace("/onboarding")
+    } else {
+      const error = useAuthStore.getState().error
+      if (error) setErrors({ submit: error })
     }
   }
 
@@ -156,8 +159,8 @@ export default function SignUpPage() {
             {errors.password && (
               <p className="text-xs text-destructive">{errors.password}</p>
             )}
-            {error && (
-              <p className="text-xs text-destructive">{error}</p>
+            {errors.submit && (
+              <p role="alert" className="text-xs text-destructive">{errors.submit}</p>
             )}
 
             {/* Password strength indicator */}

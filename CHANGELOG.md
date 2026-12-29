@@ -19,6 +19,9 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Keep login and registration free of routine session notices after logout.
+- Show actionable send failures and log delivery codes without logging message content or connection details.
+- Keep the chat layout and composer mounted during reconnect checks, masking private content until authorization and refresh complete.
 - Preserve the active chat on tab changes, check canonical history after an uncertain send, and show offline delivery issues where users can act on them.
 - Allow the authentication gateway and OAuth exchange to use loopback HTTP when explicitly enabled for a local production build.
 - Reconcile pending messages with canonical sender confirmations and history using a stable client message ID.

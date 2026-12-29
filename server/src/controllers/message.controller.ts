@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { parseMessagePagination } from "../services/messagePagination.js";
 import { AppError } from "../utils/AppError.js";
+import { logMessageDeliveryFailure } from "../utils/logMessageDeliveryFailure.js";
 import { getConversationMemberIds, requireObjectId } from "../services/conversationAuthorization.service.js";
 import { messageDto, replyPopulation } from "../utils/messageDto.js";
 import { Message } from "../models/message.model.js";
@@ -17,6 +18,7 @@ function respondWithMessageError(res: Response, error: unknown, fallback: string
 }
 
 async function submitMessage(req: Request, res: Response, replay: boolean) {
+  let committed = false;
   try {
     const userId = (req as any).user.id;
     const { conversationId, content, replyTo, clientMessageId } = req.body ?? {};
@@ -29,6 +31,7 @@ async function submitMessage(req: Request, res: Response, replay: boolean) {
       clientMessageId,
       ...(replay && { outbox: outboxIdentity(req, res) }),
     });
+    committed = true;
 
     res.status(duplicate ? 200 : 201).json({
       message: await messageService.serializeForViewer(message, userId), restoredChat,
@@ -41,10 +44,11 @@ async function submitMessage(req: Request, res: Response, replay: boolean) {
         const members = await getConversationMemberIds(id);
         await emitMessageToViewers(io, current, members, "receive_message", undefined, undefined, true);
         if (restoredChat) io.to([...members].map(member => `user_${member}`)).emit("chatRestored", { conversationId: id });
-      })().catch(() => console.error("Outbox message broadcast failed"));
+      })().catch(error => logMessageDeliveryFailure("http", error, true));
     }
 
   } catch (error) {
+    logMessageDeliveryFailure("http", error, committed);
     respondWithMessageError(res, error, "Failed to send message");
   }
 }

@@ -22,7 +22,8 @@ test("built protected HTML and prefetched RSC contain only the neutral shell", a
         assert.equal(html.status, 200);
         assert.match(html.headers.get("cache-control"), /no-store/);
         const text = await html.text();
-        assert.match(text, /Verifying session/);
+        assert.doesNotMatch(text, /Verifying session/);
+        if (path === "/chat") assert.match(text, /data-session-shell/);
         assert.doesNotMatch(text, /123456789012345678901234|data-private-root|fixture\.eyJ|activeAccount/);
         const rsc = await fetch(origin + path, { headers: { cookie, RSC: "1", "Next-Router-Prefetch": "1" }, redirect: "manual" });
         assert.equal(rsc.status, 200);

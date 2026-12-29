@@ -1,5 +1,14 @@
 # ChatSpark project memory
 
+## Online delivery and chat recovery
+
+- The migration preflight found a writable MongoDB 8.0.40 replica set, only the primary-key and conversation indexes on messages, and no duplicate string sender/client keys. Index creation awaits operator approval. Both auth forms passed a focused clean-logout render regression.
+
+- A read-only check reconfirmed that the configured `chatspark.messages` collection lacks `unique_message_sender_client_id`. Every current composer submission carries a UUID, so the backend returns `MESSAGE_INDEX_UNAVAILABLE` before writing. The configured database was left untouched pending explicit approval.
+- A disposable MongoDB 8.2 replica set verified the socket rejection before index creation, then an encrypted persisted row, canonical sender confirmation, and same-ID retry after index creation. The focused index and concurrent socket regressions also passed.
+- Delivery failures now carry safe diagnostic codes and inline feedback. Reconnect recovery masks the existing chat and private menus until authorization and synchronization complete. Initial chat authorization uses the identity-free skeleton.
+- Both builds, standalone client TypeScript, focused ESLint (zero errors, 11 existing warnings), one targeted Chromium chat run, protected-shell integration and `git diff --check` passed. Chromium verified the same draft and composer survive reconnect while masked, and measured a 0.75 px history-prepend anchor displacement. Full suites and deployment were deferred.
+
 ## Current milestone — offline production rollout preparation
 
 - Offline acceptance fixes retain the verified chat across ordinary tab switches, use canonical history to confirm ambiguous online sends, and keep transient key provisioning failures from discarding recoverable queue entries. A read-only metadata check found the configured database has the outbox TTL index but lacks the required message idempotency index. Local secret format is valid. The live key endpoint still needs an authenticated acceptance check. See `docs/OFFLINE_PROGRESS.md`.

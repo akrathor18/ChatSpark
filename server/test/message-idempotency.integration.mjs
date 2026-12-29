@@ -3,16 +3,21 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import mongoose, { mongo, Types } from "mongoose";
+import { Server } from "socket.io";
 import { Conversation } from "../dist/models/conversations.model.js";
 import { ConversationMember } from "../dist/models/conversationMembers.model.js";
 import { Message, messageSubmissionIndex } from "../dist/models/message.model.js";
 import { User } from "../dist/models/user.model.js";
 import { createMessage } from "../dist/services/message.service.js";
+import { registerHandlers } from "../dist/socket/handlers.js";
+
+const { io: connectSocket } = createRequire(new URL("../../client/package.json", import.meta.url))("socket.io-client");
 
 test("a disposable MongoDB replica set serializes keyed sends and rolls back a failed summary", {
     timeout: 90_000,
@@ -105,11 +110,28 @@ test("a disposable MongoDB replica set serializes keyed sends and rolls back a f
         clientMessageId: crypto.randomUUID(),
     };
     await Message.createCollection();
+    const io = new Server(0, { transports: ["websocket"] });
+    t.after(() => io.close());
+    io.on("connection", socket => {
+        socket.data.userId = String(sender);
+        socket.data.sessionExpiresAt = Date.now() + 60_000;
+        registerHandlers(io, socket);
+    });
+    const socket = connectSocket("http://127.0.0.1:" + io.httpServer.address().port, { transports: ["websocket"] });
+    t.after(() => socket.disconnect());
+    await once(socket, "connect", { signal: AbortSignal.timeout(5000) });
+    async function send(event, payload) {
+        const response = once(socket, event, { signal: AbortSignal.timeout(5000) });
+        socket.emit("send_message", { ...payload, tempId: "fixture-send" });
+        return (await response)[0];
+    }
     const seedLegacy = () => Message.collection.insertMany([{ conversationId, senderId: sender }, { conversationId, senderId: sender }]);
     const prefill = process.env.CHATSPARK_TEST_MONGO_PREFILL === "1";
     if (prefill) await seedLegacy();
     stage = "check missing index";
     await assert.rejects(createMessage(submission), { statusCode: 503, code: "MESSAGE_INDEX_UNAVAILABLE" });
+    assert.equal((await send("message_failed", submission)).code, "MESSAGE_INDEX_UNAVAILABLE");
+    assert.equal(await Message.countDocuments({ clientMessageId: submission.clientMessageId }), 0);
     stage = "install partial index";
     const { key, ...options } = messageSubmissionIndex;
     await Message.collection.createIndex(key, { ...options, unique: true });
@@ -137,5 +159,17 @@ test("a disposable MongoDB replica set serializes keyed sends and rolls back a f
     const successfulRetry = await createMessage(retryable);
     assert.equal(successfulRetry.duplicate, false);
     assert.equal(String((await Conversation.findById(conversationId)).lastMessageId), successfulRetry.message.id);
+
+    stage = "confirm a persisted socket send";
+    const socketSubmission = { ...submission, clientMessageId: crypto.randomUUID() };
+    const confirmed = await send("receive_message", socketSubmission);
+    const persisted = await Message.findOne({ clientMessageId: socketSubmission.clientMessageId }).lean();
+    assert.equal(confirmed._id, String(persisted._id));
+    assert.equal(confirmed.tempId, "fixture-send");
+    assert.equal(confirmed.content, socketSubmission.content);
+    assert.notEqual(persisted.content, socketSubmission.content);
+    assert.equal(String((await Conversation.findById(conversationId)).lastMessageId), confirmed._id);
+    assert.equal((await send("message_confirmed", socketSubmission))._id, confirmed._id);
+    assert.equal(await Message.countDocuments({ clientMessageId: socketSubmission.clientMessageId }), 1);
     stage = "complete";
 });

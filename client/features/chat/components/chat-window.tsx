@@ -65,6 +65,7 @@ interface ChatWindowLayoutProps {
   onSend: () => void
   deliveryReady: boolean
   deliveryNotice: string
+  sendIssue?: string
   onInputChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void
   onKeyDown: (e: React.KeyboardEvent) => void
   onBack?: () => void
@@ -102,6 +103,7 @@ export function ChatWindow({
   onSend,
   deliveryReady,
   deliveryNotice,
+  sendIssue,
   onInputChange,
   onKeyDown,
   onBack,
@@ -363,6 +365,7 @@ export function ChatWindow({
         </div>
       ) : (
         <div className="shrink-0 border-t border-border bg-card/30 p-3 pb-safe z-10">
+          {sendIssue && <p role="alert" className="mb-2 text-xs text-destructive">{sendIssue}</p>}
           {/* Reply preview bar */}
           {replyingTo && (
             <ReplyPreviewBar
@@ -665,6 +668,7 @@ const MessageItem = memo(({
               <span className="italic opacity-70">Edited</span>
             )}
             <span>{message.timestamp}</span>
+            {message.deliveryIssue && <span role="status">{message.deliveryIssue}</span>}
             {message.isSent && !message.isUnsent && (
               <span className={cn(message.status === "read" ? "text-primary" : "text-muted-foreground")}>
                 {message.status === "unknown" ? (

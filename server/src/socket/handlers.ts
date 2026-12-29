@@ -1,5 +1,6 @@
 import { Server, Socket } from "socket.io";
 import { createMessage, serializeForViewer, unsendMessage } from "../services/message.service.js";
+import { logMessageDeliveryFailure } from "../utils/logMessageDeliveryFailure.js";
 import { getConversationMemberIds, requireConversationAccess, requireObjectId } from "../services/conversationAuthorization.service.js";
 import { isBlockedService } from "../services/block.service.js";
 import { AppError } from "../utils/AppError.js";
@@ -180,6 +181,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
       return;
     }
 
+    let committed = false;
     try {
       const { content, tempId, replyTo, clientMessageId } = data ?? {};
       const senderId = socket.data.userId as string;
@@ -191,6 +193,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
         replyTo,
         clientMessageId,
       });
+      committed = true;
       if (duplicate) {
         const dto = await serializeForViewer(message, senderId);
         if (valid()) socket.emit("message_confirmed", { ...dto, ...(typeof tempId === "string" && { tempId }) });
@@ -199,7 +202,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
       const conversationId = message.conversationId.toString();
 
       const current = await Message.findById(message._id);
-      if (!current) return;
+      if (!current) throw new AppError("Canonical message missing", 404, "MESSAGE_CONFIRMATION_UNAVAILABLE");
       await current.populate(replyPopulation(current.conversationId));
       const memberIds = await getConversationMemberIds(conversationId);
       await emitMessageToViewers(io, current, memberIds, "receive_message", socket, tempId);
@@ -208,6 +211,8 @@ export const registerHandlers = (io: Server, socket: Socket) => {
         io.to([...memberIds].map(id => `user_${id}`)).emit("chatRestored", { conversationId });
       }
     } catch (error) {
+      logMessageDeliveryFailure("socket", error, committed);
+      if (!valid()) return;
       if (error instanceof AppError && error.message === "Message blocked") {
         socket.emit("message_blocked", {
           conversationId: data.conversationId,
@@ -215,8 +220,10 @@ export const registerHandlers = (io: Server, socket: Socket) => {
         });
         return;
       }
-      socket.emit("message_failed", { tempId: data?.tempId, error: "Failed to save message",
-        ...(error instanceof AppError && error.code && { code: error.code }) });
+      const code = committed ? "MESSAGE_CONFIRMATION_UNAVAILABLE" : error instanceof AppError
+        ? error.code ?? (error.statusCode < 500 ? "MESSAGE_REJECTED" : "MESSAGE_DELIVERY_UNKNOWN")
+        : "MESSAGE_DELIVERY_UNKNOWN";
+      socket.emit("message_failed", { tempId: data?.tempId, error: "Message delivery failed", code });
     }
   });
 

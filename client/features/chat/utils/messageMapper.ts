@@ -50,6 +50,7 @@ export const mapMessages = (messages: any, conversationId: any, currentUserId: s
       createdAt,
       isSent: senderId === currentId,
       status: msg.status ?? "sent",
+      deliveryIssue: msg._id ? undefined : msg.deliveryIssue,
       isUnsent: msg.isUnsent || false,
       isEdited: msg.isEdited || false,
       editedAt: msg.editedAt,

@@ -1,6 +1,5 @@
 "use client";
 import { Button } from "@/components/ui/button"
-import { useAuthStore } from "@/store/useAuthStore";
 import { credentialOperation } from "@/lib/browser-session";
 import { startProvider } from "@/lib/provider-session";
 import { useEffect, useState } from "react";
@@ -8,14 +7,14 @@ import { useStore } from "zustand";
 import { sessionStore } from "@/lib/session";
 import { Github } from "lucide-react"
 
-async function handleOAuth(provider: "google" | "github") {
-  await credentialOperation(provider, id => startProvider(provider, id));
-}
-
 export default function OAuthButtons() {
-  const authError = useAuthStore(state => state.error);
-  const { transition, notice } = useStore(sessionStore);
+  const transition = useStore(sessionStore, state => state.transition);
   const [oauthFailed, setOAuthFailed] = useState(false);
+
+  async function handleOAuth(provider: "google" | "github") {
+    setOAuthFailed(false);
+    if (!await credentialOperation(provider, id => startProvider(provider, id))) setOAuthFailed(true);
+  }
 
   useEffect(() => {
     setOAuthFailed(new URLSearchParams(window.location.search).get("error") === "OAuthSignIn");
@@ -23,9 +22,6 @@ export default function OAuthButtons() {
 
   return (
   <div className="mb-6 flex flex-col gap-3">
-          {notice && notice !== authError && (
-            <p role="alert">{notice}</p>
-          )}
           {oauthFailed && (
             <p role="alert" className="text-sm text-destructive">
               Social sign-in could not be completed. Try your original sign-in method or contact support.

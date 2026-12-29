@@ -5,6 +5,7 @@ import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 
 import { cn } from "@/lib/utils"
 import { ChevronRightIcon, CheckIcon } from "lucide-react"
+import { PrivatePortal } from "./private-portal"
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
   return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
@@ -30,8 +31,10 @@ function DropdownMenuContent({
     MenuPrimitive.Positioner.Props,
     "align" | "alignOffset" | "side" | "sideOffset"
   >) {
+  const masked = React.useContext(PrivatePortal)
+  if (masked) return null
   return (
-    <MenuPrimitive.Portal>
+    <MenuPrimitive.Portal data-private-root={masked === false ? "" : undefined}>
       <MenuPrimitive.Positioner
         className="isolate z-50 outline-none"
         align={align}

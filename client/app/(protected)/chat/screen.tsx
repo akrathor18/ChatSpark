@@ -11,6 +11,7 @@ import { useConversationStore } from "@/features/chat/store/useConversationStore
 import { isObservedHidden, useMessageStore } from "@/features/chat/store/useMessageStore";
 import { useProfile } from "@/features/profile/hooks/useProfile";
 import ChatSkeleton from "@/features/chat/components/chat-skeleton";
+import { PrivatePortal } from "@/components/ui/private-portal";
 
 import { useChatSocket } from "@/features/chat/hooks/useChatSocket";
 import { mapMessages } from "@/features/chat/utils/messageMapper";
@@ -48,7 +49,6 @@ export default function ChatPage() {
   }, [offline, snapshot.status]);
   const {
     conversations,
-    isLoading,
     error,
     deleteIssues,
     fetchConversations,
@@ -199,11 +199,15 @@ export default function ChatPage() {
     {(connectivity.recovery === "incomplete" || connectivity.socket !== "connected") && <button type="button" className="underline shrink-0" onClick={retryChatRecovery}>Retry</button>}
   </div>;
 
-  if (offline || snapshot.awaitingRecovery || synchronizationFence.current) {
+  const privateChatPending = offline || snapshot.awaitingRecovery || synchronizationFence.current;
+  const recoveryPanel = (() => {
+    if (!privateChatPending) return null;
     const rows = offline && canDisplaySnapshot() ? snapshot.messages : null;
     return (
-      <main className="mx-auto flex h-[100dvh] max-w-2xl flex-col gap-4 overflow-y-auto p-6">
-        <h1 className="text-lg font-semibold">{offline ? "Offline snapshot" : "Revalidating chat"}</h1>
+      <div className="absolute inset-0 z-30 bg-background" data-chat-recovery>
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0"><ChatSkeleton /></div>
+        <main className="absolute inset-x-4 top-4 mx-auto flex max-h-[calc(100%-2rem)] max-w-lg flex-col gap-3 overflow-y-auto rounded-lg border bg-background p-4 shadow-sm md:left-80 lg:left-96">
+        {offline && <h1 className="text-lg font-semibold">Offline snapshot</h1>}
         <p role="status" className="text-sm text-muted-foreground">
           {offline
             ? "Offline snapshots may not reflect remote changes. Sending is paused."
@@ -212,7 +216,9 @@ export default function ChatPage() {
         <div className="flex gap-4 text-sm">
           {snapshot.status === "saved" && <button type="button" className="underline" onClick={discardOfflineSnapshot}>Remove snapshot</button>}
           {!offline && <button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button>}
-          <button type="button" className="underline" onClick={() => void useAuthStore.getState().logout()}>Sign out</button>
+          <button type="button" className="underline" onClick={async () => {
+            if (await useAuthStore.getState().logout()) window.location.replace("/sign-in");
+          }}>Sign out</button>
         </div>
         {offline && (rows?.length ? (
           <ul className="grid gap-3">
@@ -223,19 +229,16 @@ export default function ChatPage() {
           </ul>
         ) : <p>{rows ? "This snapshot has no messages." : "No authorized snapshot is available."}</p>)}
         <MessageOutbox offlineTarget={offline && lastDeliveryTarget.current?.id === selectedConversationId ? lastDeliveryTarget.current : null} />
-      </main>
+        </main>
+      </div>
     );
-  }
+  })();
 
-  if (!user && connectivity.recovery === "synchronized") {
+  if (!user && !privateChatPending && connectivity.recovery === "synchronized") {
     return <div className="grid h-[100dvh] place-content-center gap-3 text-center"><p>Unable to load chat.</p><button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button></div>;
   }
-  if ((isLoading && !conversations.length) || !user) {
-    return <ChatSkeleton />;
-  }
-
-  if (error && !selectedConversationId && !conversations.length) {
-    return <div>Error: {error} <button type="button" className="underline" onClick={retryChatRecovery}>Retry loading conversations</button></div>;
+  if (!user) {
+    return recoveryPanel ?? <ChatSkeleton />;
   }
 
   const snapshotAction = selectedConversationId && connectivity.recovery === "synchronized" &&
@@ -254,7 +257,11 @@ export default function ChatPage() {
     } : undefined;
 
   return (
-    <div className="relative flex h-[100dvh] w-screen overflow-hidden bg-background">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-background">
+      {recoveryPanel}
+      <PrivatePortal.Provider value={privateChatPending}>
+      <div inert={privateChatPending} aria-hidden={privateChatPending || undefined}
+        data-chat-masked={privateChatPending ? "" : undefined} className="relative flex h-full w-full">
       {/* Sidebar */}
       <aside
         className={[
@@ -264,7 +271,12 @@ export default function ChatPage() {
           "md:relative md:w-80 lg:w-96",
         ].join(" ")}
       >
-        {!selectedConversationId && statusBanner}
+        {!privateChatPending && !selectedConversationId && statusBanner}
+        {!selectedConversationId && !conversations.length && error && (
+          <div role="alert" className="border-b p-3 text-sm">Couldn’t load conversations.{" "}
+            <button type="button" className="underline" onClick={retryChatRecovery}>Retry</button>
+          </div>
+        )}
         {Object.keys(deleteIssues).length > 0 && (
           <div role="alert" className="max-h-40 overflow-y-auto border-b p-3 text-sm">
             {Object.entries(deleteIssues).map(([id, issue]) => <p key={id}>{issue}</p>)}
@@ -296,7 +308,7 @@ export default function ChatPage() {
           selectedConversationId ? "max-md:translate-x-0" : "max-md:translate-x-full",
         ].join(" ")}
       >
-        {selectedConversationId && statusBanner}
+        {!privateChatPending && selectedConversationId && statusBanner}
         <MessageOutbox />
         {snapshot.status === "saving" && <p role="status" className="px-3 py-1 text-xs">Saving snapshot…</p>}
         {snapshot.status === "failed" && <p role="status" className="px-3 py-1 text-xs">Couldn’t save this chat for offline viewing. Try again from the conversation menu.</p>}
@@ -317,6 +329,8 @@ export default function ChatPage() {
           deliveryNotice={connectivity.recovery === "synchronized" && connectivity.readyConversation === selectedConversationId && !connectivity.canSend ? "Sending is unavailable for this conversation." : "Sending is paused until chat is synchronized."}
         />
       </main>
+      </div>
+      </PrivatePortal.Provider>
     </div>
   );
 }

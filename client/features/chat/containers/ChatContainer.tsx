@@ -22,6 +22,7 @@ export interface Message {
     createdAt: string
     isSent: boolean
     status?: "sending" | "sent" | "read" | "failed" | "unknown"
+    deliveryIssue?: string
     isUnsent?: boolean
     isEdited?: boolean
     editedAt?: string
@@ -159,15 +160,24 @@ export function ChatContainer({
     }, [selectedConversationId, fetchOlderMessages]);
 
     const submitting = useRef(false);
+    const [sendIssueFor, setSendIssueFor] = useState<string | null>(null)
     const handleSend = useCallback(async () => {
         if (!inputValue.trim()) return
         if (submitting.current || (replyingTo && !replyMessage)) return
         const scope = captureSession()
         submitting.current = true
+        setSendIssueFor(null)
+        let accepted = false
         try {
-            if (!await onSendMessage(inputValue.trim(), replyMessage?.id)) return
+            accepted = await onSendMessage(inputValue.trim(), replyMessage?.id)
+        } catch {
+            if (process.env.NODE_ENV === "development") console.warn("Message dispatch failed")
         } finally { submitting.current = false }
         if (!isCurrentSession(scope) || useConversationStore.getState().selectedConversationId !== selectedConversationId) return
+        if (!accepted) {
+            setSendIssueFor(selectedConversationId)
+            return
+        }
 
         setInputValue(value => value === inputValue ? "" : value)
 
@@ -321,6 +331,8 @@ export function ChatContainer({
                 onSend={handleSend}
                 deliveryReady={deliveryReady}
                 deliveryNotice={deliveryNotice}
+                sendIssue={sendIssueFor !== null && sendIssueFor === selectedConversationId
+                    ? "Couldn’t send. Your draft is still here. Check the connection and try again." : undefined}
                 onInputChange={handleInputChange}
                 onKeyDown={handleKeyDown}
                 onBack={onBack}
