@@ -5,51 +5,55 @@ import { Shield, Check, ShieldBan, Loader2 } from "lucide-react"
 import { Switch } from "@/components/ui/switch"
 import { Button } from "@/components/ui/button"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
-import { SettingsState } from "../types"
+import { SavedPreferences } from "../types"
 import { useEffect, useState } from "react"
 import * as profileService from "../services/profile.service"
 
 interface PrivacySettingsProps {
-  settings: SettingsState
-  setSettings: (settings: SettingsState) => void
+  settings: SavedPreferences
+  setSettings: (settings: SavedPreferences) => void
+  disabled: boolean
 }
 
-export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps) {
-  const [blockedUsers, setBlockedUsers] = useState<any[]>([])
-  const [isLoadingBlocked, setIsLoadingBlocked] = useState(false)
-  const [unblockingId, setUnblockingId] = useState<string | null>(null)
+type BlockedUser = { _id: string; name: string; username?: string; avatar?: string }
 
-  const updateSetting = (key: keyof SettingsState, value: any) => {
-    setSettings({ ...settings, [key]: value })
-  }
+export function PrivacySettings({ settings, setSettings, disabled }: PrivacySettingsProps) {
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUser[]>([])
+  const [isLoadingBlocked, setIsLoadingBlocked] = useState(true)
+  const [unblockingId, setUnblockingId] = useState<string | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [actionError, setActionError] = useState("")
 
   useEffect(() => {
+    const controller = new AbortController()
     const fetchBlocked = async () => {
-      setIsLoadingBlocked(true)
       const scope = captureSession()
       try {
-        const res: any = await profileService.getBlockedUsers()
-        if (!isCurrentSession(scope)) return
-        setBlockedUsers(Array.isArray(res) ? res : [])
-      } catch (error) {
-        if (isCurrentSession(scope)) console.error("Failed to fetch blocked users:", error)
+        const res = await profileService.getBlockedUsers(controller.signal)
+        if (!isCurrentSession(scope) || controller.signal.aborted) return
+        if (Array.isArray(res)) setBlockedUsers(res)
+        else setLoadFailed(true)
+      } catch {
+        if (isCurrentSession(scope) && !controller.signal.aborted) setLoadFailed(true)
       } finally {
-        if (isCurrentSession(scope)) setIsLoadingBlocked(false)
+        if (isCurrentSession(scope) && !controller.signal.aborted) setIsLoadingBlocked(false)
       }
     }
-    fetchBlocked()
+    void fetchBlocked()
+    return () => controller.abort()
   }, [])
 
   const handleUnblock = async (targetId: string) => {
     const scope = captureSession()
     if (!isCurrentSession(scope)) return
     setUnblockingId(targetId)
+    setActionError("")
     try {
       await profileService.unblockUser(targetId)
       if (!isCurrentSession(scope)) return
       setBlockedUsers((prev) => prev.filter((u) => u._id !== targetId))
-    } catch (error) {
-      if (isCurrentSession(scope)) console.error("Failed to unblock user:", error)
+    } catch {
+      if (isCurrentSession(scope)) setActionError("Couldn’t unblock this user. Try again.")
     } finally {
       if (isCurrentSession(scope)) setUnblockingId(null)
     }
@@ -57,7 +61,7 @@ export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps)
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-4">
+      <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-secondary">
             <Shield className="h-4 w-4 text-foreground" />
@@ -68,13 +72,15 @@ export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps)
           </div>
         </div>
         <Switch
+          aria-label="Show online status"
+          disabled={disabled}
           checked={settings.showOnlineStatus}
-          onCheckedChange={(checked) => updateSetting("showOnlineStatus", checked)}
+          onCheckedChange={showOnlineStatus => setSettings({ ...settings, showOnlineStatus })}
           className="data-[state=checked]:bg-primary"
         />
-      </div>
+      </label>
 
-      <div className="flex items-center justify-between gap-4">
+      <label className="flex min-h-14 cursor-pointer items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-secondary">
             <Check className="h-4 w-4 text-foreground" />
@@ -85,11 +91,13 @@ export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps)
           </div>
         </div>
         <Switch
+          aria-label="Read receipts"
+          disabled={disabled}
           checked={settings.readReceipts}
-          onCheckedChange={(checked) => updateSetting("readReceipts", checked)}
+          onCheckedChange={readReceipts => setSettings({ ...settings, readReceipts })}
           className="data-[state=checked]:bg-primary"
         />
-      </div>
+      </label>
 
       {/* Blocked Users Section */}
       <div className="border-t border-border pt-5">
@@ -109,6 +117,8 @@ export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps)
           <div className="flex items-center justify-center py-6">
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
+        ) : loadFailed ? (
+          <p role="alert" className="text-sm">Couldn’t load blocked users. Reopen Privacy to try again.</p>
         ) : blockedUsers.length === 0 ? (
           <div className="rounded-xl bg-secondary/50 border border-border px-4 py-5 text-center">
             <p className="text-sm text-muted-foreground">No blocked users</p>
@@ -143,10 +153,10 @@ export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps)
                 </div>
                 <Button
                   onClick={() => handleUnblock(user._id)}
-                  disabled={unblockingId === user._id}
+                  disabled={!!unblockingId}
                   variant="ghost"
                   size="sm"
-                  className="h-8 px-3 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary shrink-0 transition-all duration-200"
+                  className="min-h-11 px-3 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary shrink-0"
                 >
                   {unblockingId === user._id ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -158,6 +168,7 @@ export function PrivacySettings({ settings, setSettings }: PrivacySettingsProps)
             ))}
           </div>
         )}
+        {actionError && <p role="alert" className="mt-3 text-sm">{actionError}</p>}
       </div>
     </div>
   )

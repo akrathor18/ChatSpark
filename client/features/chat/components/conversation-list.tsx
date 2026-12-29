@@ -2,30 +2,15 @@
 
 import { cn } from "@/lib/utils"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
-import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
-import { Search, Sparkles, Plus, Settings, X, MoreVertical, Trash2, ShieldBan } from "lucide-react"
-import Link from "next/link"
-import { useState, useMemo } from "react"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { Search, Sparkles, Settings, X, MoreHorizontal, Trash2, ShieldBan, MessageSquare } from "lucide-react"
+import { useState } from "react"
 import { formatConversationTime } from "../utils/formatMessageTime"
 
-// Updated to match API response shape
 export interface Conversation {
   conversationId: string
   type: "direct" | "group"
-  user: {
-    _id: string
-    name: string
-    username?: string
-    email: string
-    avatar?: string
-    lastSeen?: string
-  } | null
+  user: { _id: string; name: string; username?: string; email: string; avatar?: string; lastSeen?: string } | null
   lastMessage?: string
   lastMessageAt?: string
   unreadCount?: number
@@ -33,230 +18,107 @@ export interface Conversation {
   isBlocked?: boolean
 }
 
-interface ConversationListProps {
+export function ConversationList({ conversations, selectedId, onSelect, onDelete, newChatButton, user, status }: {
   conversations: Conversation[]
   selectedId: string | null
   onSelect: (id: string) => void
   onDelete: (id: string) => void
-  newChatButton?: React.ReactNode
-  user: any
-}
-
-export function ConversationList({ conversations, selectedId, onSelect, onDelete, newChatButton, user }: ConversationListProps) {
-  const [searchTerm, setSearchTerm] = useState("")
-
-  const filteredConversations = useMemo(() => {
-    const term = searchTerm.toLowerCase().trim()
-    if (!term) return conversations
-
-    return conversations.filter((conv) => {
-      const name = conv.user?.name?.toLowerCase() ?? ""
-      return name.includes(term)
-    })
-  }, [conversations, searchTerm])
+  newChatButton: React.ReactNode
+  user: { name: string; username?: string; avatar?: string }
+  status?: React.ReactNode
+}) {
+  const [search, setSearch] = useState("")
+  const query = search.trim().toLowerCase().replace(/^@/, "")
+  const filtered = conversations.filter(({ user }) => !query ||
+    user?.name?.toLowerCase().includes(query) || user?.username?.toLowerCase().includes(query))
 
   return (
-    <div className="flex h-full flex-col bg-sidebar">
-      {/* Header */}
-      <div className="flex items-center justify-between px-5 py-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-primary/70 shadow-lg shadow-primary/20">
-            <Sparkles className="h-4.5 w-4.5 text-primary-foreground" />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold tracking-tight text-foreground">ChatSpark</h1>
-            <p className="text-[11px] text-muted-foreground">Developer Chat</p>
-          </div>
+    <div className="flex h-full min-h-0 flex-col bg-sidebar">
+      <header className="shrink-0 border-b border-sidebar-border px-3 pb-3 pt-3 sm:px-4">
+        <div className="flex min-h-10 items-center gap-2.5">
+          <span className="grid size-8 place-items-center rounded-lg bg-primary text-background"><Sparkles size={17} /></span>
+          <span className="text-xl font-semibold tracking-[-.045em]">ChatSpark</span>
+          <div className="ml-auto">{status}</div>
         </div>
-        {newChatButton || (
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-8 w-8 rounded-lg text-muted-foreground transition-all duration-200 hover:bg-secondary hover:text-foreground"
-          >
-            <Plus className="h-4.5 w-4.5" />
-            <span className="sr-only">New chat</span>
-          </Button>
-        )}
-      </div>
-
-      {/* Search */}
-      <div className="px-4 pb-3">
-        <div className="flex items-center gap-2.5 rounded-xl bg-input px-3.5 py-2.5 ring-1 ring-border/50 transition-all duration-200 focus-within:ring-primary/50">
-          <Search className="h-4 w-4 text-muted-foreground" />
-          <input
-            type="text"
-            placeholder="Search conversations..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
-          />
-          {searchTerm ? (
-            <button
-              onClick={() => setSearchTerm("")}
-              className="rounded-md p-0.5 hover:bg-secondary"
-            >
-              <X className="h-3 w-3 text-muted-foreground" />
-            </button>
-          ) : (
-            <kbd className="hidden rounded-md bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline-block">
-              /
-            </kbd>
-          )}
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <h1 className="text-2xl font-semibold tracking-[-.04em]">Messages</h1>
+          {newChatButton}
         </div>
-      </div>
-
-      {/* Section Label */}
-      <div className="px-5 py-2">
-        <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-          Messages
-        </span>
-      </div>
-
-      {/* Conversations */}
-      <div className="flex-1 overflow-y-auto overscroll-contain px-2" style={{ WebkitOverflowScrolling: "touch" }}>
-        <div className="space-y-0.5 pb-4">
-          {conversations.length === 0 && !searchTerm ? (
-            <div className="flex flex-col items-center justify-center py-20 px-6 text-center">
-              <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 ring-1 ring-primary/20">
-                <Sparkles className="h-8 w-8 text-primary" />
-              </div>
-              <h3 className="text-base font-semibold text-foreground">No conversations yet</h3>
-              <p className="mt-1.5 text-sm text-muted-foreground">Start your first conversation to begin chatting with your team.</p>
-              <div className="mt-6">
-                {newChatButton || (
-                  <Button className="rounded-xl px-5 shadow-lg shadow-primary/25">
-                    <Plus className="mr-2 h-4 w-4" />
-                    New Conversation
-                  </Button>
-                )}
-              </div>
-            </div>
-          ) : filteredConversations.length > 0 ? (
-            filteredConversations.map((conversation) => {
-              // Destructure API fields
-              const { conversationId, user, lastMessage, lastMessageAt, unreadCount = 0, } = conversation
-              const isOnline = conversation.isOnline || false;
-              const isBlocked = conversation.isBlocked || false;
-
-              const displayName = user?.username ? `@${user.username}` : (user?.name ?? "Unknown")
-              const name = user?.name ?? "Unknown"
-              const avatar = user?.avatar ?? ""
-              const timestamp = formatConversationTime(lastMessageAt)
-
-              return (
-                <button
-                  key={conversationId}
+        <div className="mt-2 flex min-h-11 items-center gap-2 rounded-lg border bg-input pl-3 focus-within:border-ring">
+          <Search size={17} className="shrink-0 text-foreground/65" />
+          <input type="text" aria-label="Search conversations" placeholder="Find a conversation" value={search}
+            onChange={event => setSearch(event.target.value)} autoComplete="off"
+            className="min-h-11 min-w-0 flex-1 bg-transparent pr-2 text-base outline-none placeholder:text-foreground/60 md:text-sm" />
+          {search && <button type="button" aria-label="Clear conversation search" onClick={() => setSearch("")}
+            className="grid size-11 shrink-0 place-items-center rounded-lg hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring"><X size={16} /></button>}
+        </div>
+      </header>
+      <nav aria-label="Conversations" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 sm:p-3">
+        {filtered.length ? <ul className="space-y-1">
+          {filtered.map(({ conversationId, user: peer, lastMessage, lastMessageAt, unreadCount = 0, isOnline, isBlocked }) => {
+            const name = peer?.name ?? "Conversation"
+            const selected = selectedId === conversationId
+            return (
+              <li key={conversationId} className={cn("relative rounded-xl border border-transparent hover:bg-secondary",
+                selected && "border-primary/25 bg-primary/10 hover:bg-primary/15")}>
+                <button type="button" data-conversation={conversationId} aria-current={selected ? "true" : undefined}
                   onClick={() => onSelect(conversationId)}
-                  className={cn(
-                    "group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-all duration-200",
-                    selectedId === conversationId
-                      ? "bg-sidebar-accent shadow-sm"
-                      : "hover:bg-sidebar-accent/50"
-                  )}
-                >
-                  <div className="relative shrink-0">
-                    <Avatar className="h-11 w-11 ring-2 ring-transparent transition-all duration-200 group-hover:ring-primary/20">
-                      <AvatarImage src={avatar} alt={name} />
-                      <AvatarFallback className="bg-secondary text-sm font-medium text-foreground">
-                        {name.slice(0, 2).toUpperCase()}
-                      </AvatarFallback>
+                  className="flex min-h-[68px] w-full items-center gap-3 rounded-xl py-2 pl-2.5 pr-12 text-left focus-visible:outline-2 focus-visible:outline-ring">
+                  <span className="relative shrink-0">
+                    <Avatar className="size-10 rounded-xl border border-primary/15">
+                      <AvatarImage src={peer?.avatar} alt="" />
+                      <AvatarFallback className="rounded-xl bg-primary/10 text-sm font-semibold text-primary">{name.slice(0, 2).toUpperCase()}</AvatarFallback>
                     </Avatar>
-                    {isOnline && (
-                      <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-sidebar bg-online shadow-sm shadow-online/50" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={cn(
-                        "truncate text-sm transition-colors duration-200",
-                        selectedId === conversationId || unreadCount > 0
-                          ? "font-semibold text-foreground"
-                          : "font-medium text-foreground/90"
-                      )}>
-                        {displayName}
-                      </span>
-                      {isBlocked && (
-                        <ShieldBan className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
-                      )}
-                      <div className="flex items-center gap-1 shrink-0">
-                        <span className={cn(
-                          "text-[11px] transition-colors duration-200",
-                          unreadCount > 0 ? "font-medium text-primary" : "text-muted-foreground"
-                        )}>
-                          {timestamp}
-                        </span>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            onClick={(e) => e.stopPropagation()}
-                            className="h-6 w-6 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 hover:bg-secondary"
-                          >
-                            <MoreVertical className="h-3.5 w-3.5 text-muted-foreground" />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-40">
-                            <DropdownMenuItem
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDelete(conversationId);
-                              }}
-                              className="text-destructive focus:text-destructive focus:bg-destructive/10 cursor-pointer"
-                            >
-                              <Trash2 className="mr-2 h-4 w-4" />
-                              Delete Chat
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </div>
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2">
-                      <p className={cn(
-                        "truncate text-[13px] transition-colors duration-200",
-                        unreadCount > 0 ? "text-foreground/80" : "text-muted-foreground"
-                      )}>
-                        {lastMessage ?? "No messages yet"}
-                      </p>
-                      {unreadCount > 0 && (
-                        <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground shadow-sm shadow-primary/30">
-                          {unreadCount > 99 ? "99+" : unreadCount}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                    {isOnline && <span role="img" aria-label="Active now" className="absolute -bottom-0.5 -right-0.5 size-3 rounded-full border-2 border-sidebar bg-online" />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold">{peer?.username ? "@" + peer.username : name}</span>
+                      {isBlocked && <ShieldBan size={14} aria-label="Blocked" className="shrink-0 text-foreground/65" />}
+                      {lastMessageAt && <time dateTime={lastMessageAt} className="shrink-0 text-[11px] text-foreground/65">{formatConversationTime(lastMessageAt)}</time>}
+                    </span>
+                    <span className="mt-1 flex items-center justify-between gap-2">
+                      <span className={cn("min-w-0 truncate text-[13px] text-foreground/65", unreadCount > 0 && "font-medium text-foreground")}>{lastMessage ?? "No messages yet"}</span>
+                      {unreadCount > 0 && <span aria-label={unreadCount + " unread messages"}
+                        className="grid min-h-5 min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1 text-[11px] font-semibold text-background">{unreadCount > 99 ? "99+" : unreadCount}</span>}
+                    </span>
+                  </span>
                 </button>
-              )
-            })
-          ) : (
-            <div className="flex flex-col items-center justify-center py-12 text-center">
-              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-secondary/50">
-                <Search className="h-6 w-6 text-muted-foreground/50" />
-              </div>
-              <p className="text-sm font-medium text-muted-foreground">No results for &quot;{searchTerm}&quot;</p>
-              <p className="mt-1 text-xs text-muted-foreground/70">Check the spelling or try a different term</p>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* User Profile Footer */}
-      <div className="border-t border-sidebar-border p-3">
-        <Link
-          href="/profile"
-          className="group flex items-center gap-3 rounded-xl px-3 py-2.5 transition-all duration-200 hover:bg-sidebar-accent"
-        >
-           <Avatar className="h-11 w-11 ring-2 ring-transparent transition-all duration-200 group-hover:ring-primary/20">
-                    <AvatarImage src={user?.avatar} alt={user?.name} />
-                    <AvatarFallback className="bg-secondary text-sm font-medium text-foreground">
-                      {user?.name?.slice(0, 2)?.toUpperCase()}
-                    </AvatarFallback>
-                  </Avatar>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-foreground">{user?.username ? `@${user.username}` : (user?.name || "User")}</p>
-            <p className="truncate text-xs text-muted-foreground">{user?.name || ""}</p>
-            <p className="truncate text-xs text-muted-foreground">View profile</p>
+                <DropdownMenu>
+                  <DropdownMenuTrigger aria-label={"Conversation options for " + name}
+                    className="absolute inset-y-0 right-0 my-auto grid size-11 place-items-center rounded-lg text-foreground/65 hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                    <MoreHorizontal size={17} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onClick={() => onDelete(conversationId)} className="min-h-11"><Trash2 /> Delete Chat</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </li>
+            )
+          })}
+        </ul> : (
+          <div className="grid justify-items-center gap-2 px-3 py-10 text-center">
+            {query ? <Search size={20} className="text-primary" /> : <MessageSquare size={20} className="text-primary" />}
+            <p className="font-medium">{query ? "No matching conversations" : "No conversations yet"}</p>
+            <p className="text-sm text-foreground/65">{query ? "Try a different name or username." : "Use New chat to find someone on ChatSpark."}</p>
           </div>
-          <Settings className="h-4 w-4 text-muted-foreground transition-colors duration-200 group-hover:text-foreground" />
-        </Link>
-      </div>
+        )}
+      </nav>
+      {/* Full document navigation lets the settings form protect browser Back and reload. */}
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+      <a href="/profile" aria-label="Open settings" className="shrink-0 border-t border-sidebar-border p-2 sm:p-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+        <span className="flex min-h-11 items-center gap-3 rounded-lg px-2 hover:bg-secondary">
+          <Avatar className="size-9 rounded-lg">
+            <AvatarImage src={user.avatar} alt="" />
+            <AvatarFallback className="rounded-lg bg-secondary text-xs">{user.name?.slice(0, 2).toUpperCase()}</AvatarFallback>
+          </Avatar>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold">{user.name}</span>
+            <span className="block truncate text-xs text-foreground/65">Settings</span>
+          </span>
+          <Settings size={17} className="text-foreground/70" />
+        </span>
+      </a>
     </div>
   )
 }

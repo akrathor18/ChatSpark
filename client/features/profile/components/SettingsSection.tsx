@@ -1,24 +1,19 @@
-"use client"
+import type { ReactNode } from "react"
 
-import { ReactNode, RefObject } from "react"
-
-interface SettingsSectionProps {
+export function SettingsSection({ id, title, description, hidden, children }: {
   id: string
   title: string
-  titleColor?: string
+  description: string
+  hidden: boolean
   children: ReactNode
-  sectionRef?: RefObject<HTMLDivElement | null>
-}
-
-export function SettingsSection({ id, title, titleColor = "text-muted-foreground", children, sectionRef }: SettingsSectionProps) {
+}) {
   return (
-    <section ref={sectionRef} id={id} className="mb-8 scroll-mt-6">
-      <div className="rounded-2xl border border-border bg-card p-5 md:p-6">
-        <h2 className={`mb-5 text-xs font-medium uppercase tracking-wider ${titleColor}`}>
-          {title}
-        </h2>
-        {children}
+    <section id={id} hidden={hidden} aria-labelledby={id + "-heading"}>
+      <div className="mb-5">
+        <h2 id={id + "-heading"} className="text-2xl font-semibold tracking-[-.035em]">{title}</h2>
+        <p className="mt-1 text-sm text-foreground/70">{description}</p>
       </div>
+      {children}
     </section>
   )
 }

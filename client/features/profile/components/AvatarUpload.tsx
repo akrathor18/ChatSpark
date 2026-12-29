@@ -1,132 +1,94 @@
 "use client"
 
-import { RefObject } from "react"
-import { Camera, ImagePlus, Loader2, Trash2, AlertCircle } from "lucide-react"
+import { useRef, useState } from "react"
+import { Camera, Trash2 } from "lucide-react"
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
+import { captureSession, isCurrentSession } from "@/lib/session"
 import { cn } from "@/lib/utils"
 
-interface AvatarUploadProps {
-  fileInputRef: RefObject<HTMLInputElement | null>
-  avatarPreview: string | null
-  isUploadingAvatar: boolean
-  isDraggingAvatar: boolean
-  avatarError: string | null
-  userName: string
-  userUsername: string
-  onFileSelect: (file: File) => void
-  onRemove: () => void
-  onDragOver: (e: React.DragEvent) => void
-  onDragLeave: (e: React.DragEvent) => void
-  onDrop: (e: React.DragEvent) => void
-}
+const accepted = "image/jpeg,image/png,image/webp,image/gif"
 
-export function AvatarUpload({
-  fileInputRef,
-  avatarPreview,
-  isUploadingAvatar,
-  isDraggingAvatar,
-  avatarError,
-  userName,
-  userUsername,
-  onFileSelect,
-  onRemove,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-}: AvatarUploadProps) {
+export function AvatarUpload({ avatar, name, username, disabled, upload, remove }: {
+  avatar?: string
+  name: string
+  username: string
+  disabled: boolean
+  upload: (file: File) => Promise<boolean>
+  remove: () => Promise<boolean>
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [working, setWorking] = useState<"upload" | "remove" | null>(null)
+  const pending = useRef(false)
+  const [error, setError] = useState("")
+  const [dragging, setDragging] = useState(false)
+
+  async function change(file?: File) {
+    if (disabled || pending.current) return
+    setError("")
+    if (file && !accepted.split(",").includes(file.type)) return setError("Choose a JPG, PNG, WebP, or GIF image.")
+    if (file && file.size > 5 * 1024 * 1024) return setError("Choose an image under 5 MB.")
+    const scope = captureSession()
+    if (!isCurrentSession(scope)) return
+    pending.current = true
+    setWorking(file ? "upload" : "remove")
+    try {
+      if (!await (file ? upload(file) : remove()) && isCurrentSession(scope)) {
+        setError(file ? "Couldn’t upload your photo. Try again." : "Couldn’t remove your photo. Try again.")
+      }
+    } finally {
+      if (isCurrentSession(scope)) {
+        pending.current = false
+        setWorking(null)
+      }
+    }
+  }
+
   return (
-    <div className="mb-6 flex flex-col items-center gap-4 sm:flex-row">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp,image/gif"
-        onChange={(e) => {
-          const file = e.target.files?.[0]
-          if (file) onFileSelect(file)
-        }}
-        className="hidden"
-        id="profile-avatar-upload"
-      />
-      <div
-        className="group relative cursor-pointer"
-        onClick={() => fileInputRef.current?.click()}
-        onDragOver={onDragOver}
-        onDragLeave={onDragLeave}
-        onDrop={onDrop}
-      >
-        <div className={cn(
-          "flex h-20 w-20 items-center justify-center overflow-hidden rounded-full ring-2 ring-offset-2 ring-offset-background transition-all duration-300 md:h-24 md:w-24",
-          avatarPreview
-            ? "ring-border"
-            : isDraggingAvatar
-              ? "ring-primary border-2 border-dashed border-primary bg-primary/10"
-              : "ring-border border-2 border-dashed border-border bg-secondary/50 hover:border-primary/50",
-          isUploadingAvatar && "opacity-60"
-        )}>
-          {avatarPreview ? (
-            <img src={avatarPreview} alt="Profile" className="h-full w-full object-cover" />
-          ) : (
-            <ImagePlus className={cn(
-              "h-8 w-8 transition-colors",
-              isDraggingAvatar ? "text-primary" : "text-muted-foreground"
-            )} />
-          )}
+    <aside aria-label="Profile identity" aria-busy={!!working}
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes("Files")) return
+        event.preventDefault()
+        if (!disabled && !working) setDragging(true)
+      }}
+      onDragLeave={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false)
+      }}
+      onDrop={event => {
+        event.preventDefault()
+        setDragging(false)
+        const file = event.dataTransfer.files[0]
+        if (file) void change(file)
+      }}
+      className={cn("relative min-w-0 overflow-hidden rounded-xl border bg-card p-4 sm:p-5", dragging && "border-primary")}>
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 hidden h-20 border-b bg-primary/10 lg:block" />
+      <div className="relative lg:pt-4">
+        <div className="flex items-center gap-3 lg:block">
+          <Avatar className="size-14 shrink-0 rounded-2xl border border-primary/30 lg:size-[78px] lg:border-4 lg:border-card lg:ring-1 lg:ring-primary/30">
+            <AvatarImage src={avatar} alt="" />
+            <AvatarFallback className="rounded-xl bg-primary/10 text-lg font-semibold text-primary lg:text-xl">{name.slice(0, 2).toUpperCase()}</AvatarFallback>
+          </Avatar>
+          <div className="min-w-0 lg:mt-3">
+            <h3 className="break-words text-xl font-semibold tracking-tight">{name}</h3>
+            <p className="break-all text-sm text-foreground/70">@{username}</p>
+          </div>
         </div>
-
-        {/* Camera overlay on hover */}
-        {!isUploadingAvatar && avatarPreview && (
-          <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/50 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-            <Camera className="h-6 w-6 text-white" />
-          </div>
-        )}
-
-        {/* Upload spinner */}
-        {isUploadingAvatar && (
-          <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/40">
-            <Loader2 className="h-6 w-6 animate-spin text-white" />
-          </div>
-        )}
-      </div>
-
-      <div className="text-center sm:text-left">
-        <h3 className="text-lg font-semibold text-foreground">{userName || "User"}</h3>
-        <p className="text-sm text-muted-foreground">@{userUsername || "username"}</p>
-        <div className="mt-2 flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isUploadingAvatar}
-            onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click() }}
-            className="h-8 gap-1.5 rounded-lg border-border text-xs transition-colors hover:bg-secondary"
-          >
-            {isUploadingAvatar ? (
-              <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading...</>
-            ) : (
-              <><Camera className="h-3.5 w-3.5" /> Change photo</>
-            )}
+        <input hidden ref={input} type="file" accept={accepted} onChange={event => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ""
+          if (file) void change(file)
+        }} />
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button variant="outline" className="min-h-11" disabled={disabled || !!working} onClick={() => input.current?.click()}>
+            <Camera /> {working === "upload" ? "Uploading…" : avatar ? "Change photo" : "Upload photo"}
           </Button>
-          {avatarPreview && !isUploadingAvatar && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={(e) => { e.stopPropagation(); onRemove() }}
-              className="h-8 gap-1.5 rounded-lg text-xs text-muted-foreground transition-colors hover:text-destructive"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Remove
-            </Button>
-          )}
+          {avatar && <Button variant="ghost" className="min-h-11" disabled={disabled || !!working} onClick={() => void change()}>
+            <Trash2 /> {working === "remove" ? "Removing…" : "Remove"}
+          </Button>}
         </div>
-        {avatarError && (
-          <p className="mt-1.5 flex items-center gap-1.5 text-xs text-destructive">
-            <AlertCircle className="h-3 w-3" />
-            {avatarError}
-          </p>
-        )}
-        <p className="mt-1 text-[11px] text-muted-foreground">JPG, PNG, WebP, or GIF · Max 5MB</p>
+        {error && <p role="alert" className="mt-2 text-sm text-foreground">{error}</p>}
+        <p className="mt-2 text-xs text-foreground/65">JPG, PNG, WebP or GIF · 5 MB max</p>
       </div>
-    </div>
+    </aside>
   )
 }

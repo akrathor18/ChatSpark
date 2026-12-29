@@ -89,12 +89,13 @@ export default function NotFound() {
             Create Account
           </Link>
           <span className="text-border">|</span>
-          <Link
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+          <a
             href="/profile"
             className="text-sm text-muted-foreground transition-colors hover:text-foreground"
           >
             Settings
-          </Link>
+          </a>
         </div>
 
         {/* Decorative message bubbles */}

@@ -1,152 +1,73 @@
 "use client"
 
-import { FieldErrors, UseFormRegister } from "react-hook-form"
-import { User, AtSign, Mail, Loader2, Check, X } from "lucide-react"
+import type { FieldErrors, UseFormRegister } from "react-hook-form"
+import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { cn } from "@/lib/utils"
-import { ProfileFormData } from "../types"
+import type { ProfileFormData } from "../types"
 
-interface ProfileFormProps {
+export function ProfileForm({ register, errors, watchedUsername, initialUsername, usernameAvailable,
+  usernameMessage, isCheckingUsername, onSubmit, canSave, disabled, feedback }: {
   register: UseFormRegister<ProfileFormData>
   errors: FieldErrors<ProfileFormData>
   watchedUsername: string
-  initialUsername?: string
-  usernameAvailable?: boolean | null
-  usernameMessage?: string | null
+  initialUsername: string
+  usernameAvailable: boolean | null
+  usernameMessage: string | null
   isCheckingUsername: boolean
-}
-
-export function ProfileForm({
-  register,
-  errors,
-  watchedUsername,
-  initialUsername,
-  usernameAvailable,
-  usernameMessage,
-  isCheckingUsername,
-}: ProfileFormProps) {
-  const isUsernameChanged = watchedUsername !== initialUsername
-
+  onSubmit: React.FormEventHandler<HTMLFormElement>
+  canSave: boolean
+  disabled: boolean
+  feedback?: { text: string; error?: boolean }
+}) {
+  const usernameChanged = watchedUsername !== initialUsername
+  const usernameStatus = errors.username?.message || (usernameChanged && (
+    isCheckingUsername ? "Checking availability…" : usernameMessage
+  ))
+  const input = "h-11 rounded-lg bg-input text-base"
   return (
-    <form className="space-y-4" onSubmit={(e) => e.preventDefault()}>
-      <div className="space-y-2">
-        <Label htmlFor="name" className="text-sm font-medium text-foreground">
-          Full name
-        </Label>
-        <div className="relative">
-          <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            id="name"
-            {...register("name", {
-              required: "Name is required",
-              minLength: { value: 2, message: "Name must be at least 2 characters" },
-            })}
-            className={cn(
-              "h-11 rounded-xl border-border bg-input pl-10 text-foreground placeholder:text-muted-foreground focus:border-primary focus:ring-primary",
-              errors.name && "border-destructive focus:border-destructive focus:ring-destructive"
-            )}
-          />
+    <form className="space-y-5" onSubmit={onSubmit}>
+      <fieldset disabled={disabled} className="space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="name">Full name</Label>
+          <Input id="name" autoComplete="name" className={input}
+            aria-invalid={!!errors.name} aria-describedby={errors.name ? "settings-name-error" : undefined}
+            {...register("name", { required: "Name is required.", minLength: { value: 2, message: "Use at least 2 characters." } })} />
+          {errors.name && <p role="alert" id="settings-name-error" className="text-sm">{errors.name.message}</p>}
         </div>
-        {errors.name && (
-          <p className="text-xs text-destructive">{errors.name.message as string}</p>
-        )}
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="username" className="text-sm font-medium text-foreground">
-          Username
-        </Label>
-        <div className="relative">
-          <AtSign className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            id="username"
+        <div className="space-y-2">
+          <Label htmlFor="username">Username</Label>
+          <Input id="username" autoComplete="username" autoCapitalize="none" spellCheck={false} className={input}
+            aria-invalid={!!errors.username || (usernameChanged && usernameAvailable === false)}
+            aria-describedby="settings-username-help settings-username-status"
             {...register("username", {
-              required: "Username is required",
-              pattern: { 
-                value: /^[a-z0-9](?!.*__)[a-z0-9_]*[a-z0-9]$|^[a-z0-9]$/, 
-                message: "3-20 chars, lowercase, numbers, underscores (no leading/trailing/double underscores)" 
-              },
-              validate: (value) => {
-                if (value !== initialUsername && usernameAvailable === false) {
-                  return usernameMessage || "Username is already taken"
-                }
-                return true
-              }
-            })}
-            className={cn(
-              "h-11 rounded-xl border-border bg-input pl-10 pr-10 text-foreground placeholder:text-muted-foreground focus:border-primary focus:ring-primary",
-              errors.username && "border-destructive focus:border-destructive focus:ring-destructive",
-              isUsernameChanged && usernameAvailable === true && "border-online focus:border-online focus:ring-online"
-            )}
-          />
-          <div className="absolute right-3.5 top-1/2 -translate-y-1/2 flex items-center">
-            {isCheckingUsername ? (
-              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-            ) : isUsernameChanged && watchedUsername.length > 0 ? (
-              usernameAvailable === true ? (
-                <Check className="h-4 w-4 text-online" />
-              ) : usernameAvailable === false ? (
-                <X className="h-4 w-4 text-destructive" />
-              ) : null
-            ) : null}
-          </div>
+              required: "Username is required.",
+              validate: value => value === initialUsername ||
+                (/^[a-z0-9](?!.*__)[a-z0-9_]{1,18}[a-z0-9]$/.test(value)
+                  ? usernameAvailable !== false || usernameMessage || "That username is unavailable."
+                  : "Enter a username that matches the rules below."),
+            })} />
+          <p id="settings-username-help" className="text-xs text-foreground/70">3–20 lowercase letters, numbers or single underscores. Start and end with a letter or number.</p>
+          <p id="settings-username-status" role="status" className="empty:hidden text-sm">{usernameStatus}</p>
         </div>
-        {errors.username && (
-          <p className="text-xs text-destructive">{errors.username.message as string}</p>
-        )}
-        {isUsernameChanged && isCheckingUsername && !errors.username && (
-          <p className="text-xs text-muted-foreground animate-pulse">Checking availability...</p>
-        )}
-        {isUsernameChanged && usernameAvailable === false && !errors.username && (
-            <p className="text-xs text-destructive">{usernameMessage || "This username is not available"}</p>
-        )}
-        {isUsernameChanged && usernameAvailable === true && !errors.username && (
-          <p className="text-xs text-online">{usernameMessage || "Username is available"}</p>
-        )}
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="email" className="text-sm font-medium text-foreground">
-          Email
-        </Label>
-        <div className="relative">
-          <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            id="email"
-            type="email"
-            {...register("email", {
-              required: "Email is required",
-              pattern: { value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, message: "Invalid email address" },
-            })}
-            className={cn(
-              "h-11 rounded-xl border-border bg-input pl-10 text-foreground placeholder:text-muted-foreground focus:border-primary focus:ring-primary",
-              errors.email && "border-destructive focus:border-destructive focus:ring-destructive"
-            )}
-          />
+        <div className="space-y-2">
+          <Label htmlFor="email">Email</Label>
+          <Input id="email" type="email" readOnly aria-describedby="settings-email-help" className={input} {...register("email")} />
+          <p id="settings-email-help" className="text-xs text-foreground/70">Your account email can’t be changed here.</p>
         </div>
-        {errors.email && (
-          <p className="text-xs text-destructive">{errors.email.message as string}</p>
-        )}
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="bio" className="text-sm font-medium text-foreground">
-          Bio
-        </Label>
-        <textarea
-          id="bio"
-          {...register("bio", { maxLength: { value: 200, message: "Bio must be 200 characters or less" } })}
-          rows={3}
-          className={cn(
-            "w-full resize-none rounded-xl border border-border bg-input px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary",
-            errors.bio && "border-destructive focus:border-destructive focus:ring-destructive"
-          )}
-          placeholder="Tell us about yourself..."
-        />
-        {errors.bio && (
-          <p className="text-xs text-destructive">{errors.bio.message as string}</p>
-        )}
+        <div className="space-y-2">
+          <Label htmlFor="bio">Bio</Label>
+          <textarea id="bio" rows={3} aria-invalid={!!errors.bio} aria-describedby="settings-bio-help"
+            className="w-full rounded-lg border bg-input p-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
+            {...register("bio", { maxLength: { value: 200, message: "Use 200 characters or fewer." } })} />
+          <p id="settings-bio-help" className="text-xs text-foreground/70">{errors.bio?.message || "Up to 200 characters."}</p>
+        </div>
+      </fieldset>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+        <p role={feedback?.error ? "alert" : "status"} className="text-sm text-foreground/75">{feedback?.text || (canSave ? "Unsaved changes" : "All changes saved")}</p>
+        <Button type="submit" className="min-h-11 text-background" disabled={disabled || !canSave}>
+          {disabled ? "Saving…" : "Save changes"}
+        </Button>
       </div>
     </form>
   )

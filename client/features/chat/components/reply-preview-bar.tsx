@@ -12,10 +12,10 @@ interface ReplyPreviewBarProps {
 
 export const ReplyPreviewBar = memo(({ message, onCancel }: ReplyPreviewBarProps) => {
   return (
-    <div className="flex items-center gap-2 px-3 py-2 animate-in slide-in-from-bottom-2 duration-200 ease-out">
+    <div className="mx-auto mb-2 flex max-w-5xl items-center gap-2">
       <div
         className={cn(
-          "flex flex-1 items-center gap-3 rounded-xl px-3 py-2.5",
+          "flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3",
           "bg-secondary/80 ring-1 ring-border/40",
           "border-l-[3px] border-l-primary"
         )}
@@ -25,15 +25,17 @@ export const ReplyPreviewBar = memo(({ message, onCancel }: ReplyPreviewBarProps
           <p className="text-[11px] font-semibold text-primary leading-none">
             {message.isSent ? "Replying to yourself" : "Replying"}
           </p>
-          <p className="mt-0.5 text-[13px] text-muted-foreground truncate leading-snug">
+          <p className="mt-0.5 truncate text-[13px] leading-snug text-foreground/75">
             {message.content}
           </p>
         </div>
         <button
           onClick={onCancel}
+          type="button"
+          aria-label="Cancel reply"
           className={cn(
-            "flex h-6 w-6 shrink-0 items-center justify-center rounded-full",
-            "text-muted-foreground hover:text-foreground hover:bg-accent",
+            "flex size-11 shrink-0 items-center justify-center rounded-lg",
+            "text-foreground/75 hover:text-foreground hover:bg-card",
             "transition-all duration-150"
           )}
         >

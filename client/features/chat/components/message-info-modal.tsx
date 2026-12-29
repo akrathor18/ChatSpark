@@ -51,7 +51,7 @@ export const MessageInfoModal = memo(({ target, ownsOpening, onOpenChange }: Mes
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md rounded-2xl border-border/50 bg-card/95 backdrop-blur-md shadow-2xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl bg-card motion-reduce:animate-none sm:max-w-md [&_[data-slot=dialog-close]]:size-11">
         <DialogHeader>
           <DialogTitle className="text-base font-semibold text-foreground">
             Message Info
@@ -74,7 +74,7 @@ export const MessageInfoModal = memo(({ target, ownsOpening, onOpenChange }: Mes
                   This message was unsent
                 </p>
               ) : (
-                <p className="text-sm text-foreground leading-relaxed line-clamp-4">
+                <p className="line-clamp-4 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere]">
                   {info.content}
                 </p>
               )}

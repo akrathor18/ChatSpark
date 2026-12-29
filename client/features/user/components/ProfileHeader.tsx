@@ -55,7 +55,8 @@ export function ProfileHeader({ isOwnProfile, copied, onBack, onCopy }: Props) {
           </Button>
 
           {isOwnProfile && (
-            <Link
+            // eslint-disable-next-line @next/next/no-html-link-for-pages
+            <a
               href="/profile"
               className={cn(
                 buttonVariants({ variant: "outline" }),
@@ -64,7 +65,7 @@ export function ProfileHeader({ isOwnProfile, copied, onBack, onCopy }: Props) {
             >
               <Settings className="h-4 w-4" />
               <span className="hidden sm:inline">Edit Profile</span>
-            </Link>
+            </a>
           )}
         </div>
       </div>

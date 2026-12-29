@@ -1,248 +1,110 @@
 "use client"
-import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
-import { useState, useRef, useEffect } from "react"
-import { Lock, LogOut, Trash2, Eye, EyeOff, ChevronDown } from "lucide-react"
+import { useRef, useState, type FormEvent } from "react"
+import { Eye, EyeOff, LogOut, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { SettingsState } from "../types"
+import { captureSession, isCurrentSession } from "@/lib/session"
 
-interface SecuritySettingsProps {
-  settings: SettingsState
+export function SecuritySettings({ onSignOut, onDeleteAccount, onPasswordSubmit, onDirtyChange, activityError, isLoading }: {
   onSignOut: () => void
   onDeleteAccount: () => void
-  onPasswordSubmit: (data: any) => Promise<boolean>
-  isLoading?: boolean
-}
-
-export function SecuritySettings({ 
-  settings, 
-  onSignOut, 
-  onDeleteAccount, 
-  onPasswordSubmit,
-  isLoading 
-}: SecuritySettingsProps) {
-  const [isPasswordOpen, setIsPasswordOpen] = useState(false)
-  const [showCurrent, setShowCurrent] = useState(false)
-  const [showNew, setShowNew] = useState(false)
-  const [showConfirm, setShowConfirm] = useState(false)
-  const [currentPassword, setCurrentPassword] = useState("")
-  const [newPassword, setNewPassword] = useState("")
-  const [confirmPassword, setConfirmPassword] = useState("")
+  onPasswordSubmit: (data: { currentPassword: string; newPassword: string }) => Promise<boolean>
+  onDirtyChange: (dirty: boolean) => void
+  activityError: string
+  isLoading: boolean
+}) {
+  const pending = useRef(false)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
-  const [success, setSuccess] = useState("")
+  const [success, setSuccess] = useState(false)
 
-  const contentRef = useRef<HTMLDivElement>(null)
-  const [contentHeight, setContentHeight] = useState(0)
-
-  useEffect(() => {
-    if (contentRef.current) {
-      setContentHeight(isPasswordOpen ? contentRef.current.scrollHeight : 0)
-    }
-  }, [isPasswordOpen, error, success])
-
-
-
-  const handlePasswordSubmit = async () => {
-    setError("")
-    setSuccess("")
-    if (!currentPassword || !newPassword || !confirmPassword) {
-      setError("All fields are required.")
+  async function update(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending.current) return
+    const form = event.currentTarget
+    const data = new FormData(form)
+    const currentPassword = String(data.get("current") ?? "")
+    const newPassword = String(data.get("new") ?? "")
+    setSuccess(false)
+    if (newPassword !== data.get("confirm")) {
+      setError("The new passwords don’t match.")
+      form.querySelector<HTMLInputElement>("#password-confirm")?.focus()
       return
     }
-    if (newPassword !== confirmPassword) {
-      setError("New passwords do not match.")
-      return
-    }
-    if (newPassword.length < 8) {
-      setError("Password must be at least 8 characters.")
-      return
-    }
-    
     const scope = captureSession()
-    const isSuccess = await onPasswordSubmit({ currentPassword, newPassword })
     if (!isCurrentSession(scope)) return
-    if (isSuccess) {
-      setSuccess("Password updated successfully!")
-      setCurrentPassword("")
-      setNewPassword("")
-      setConfirmPassword("")
-      sessionTimeout(scope, () => {
-          setIsPasswordOpen(false)
-          setSuccess("")
-      }, 2000)
-    } else {
-      setError("Failed to update password. Please check your current password.")
-    }
-  }
-
-  const handleCancel = () => {
+    pending.current = true
+    setSaving(true)
     setError("")
-    setSuccess("")
-    setCurrentPassword("")
-    setNewPassword("")
-    setConfirmPassword("")
-    setIsPasswordOpen(false)
+    try {
+      if (await onPasswordSubmit({ currentPassword, newPassword })) {
+        if (!isCurrentSession(scope)) return
+        form.reset()
+        onDirtyChange(false)
+        setSuccess(true)
+      } else if (isCurrentSession(scope)) {
+        setError("Couldn’t update your password. Check your current password. If you sign in with a provider, manage your password there.")
+      }
+    } finally {
+      if (isCurrentSession(scope)) {
+        pending.current = false
+        setSaving(false)
+      }
+    }
   }
 
   return (
-    <div className="space-y-5">
-      {/* Change Password Toggle Button */}
-      <Button
-        variant="outline"
-        disabled={isLoading}
-        onClick={() => setIsPasswordOpen((prev) => !prev)}
-        className="w-full h-10 gap-2 rounded-xl border-border text-foreground transition-all duration-200 hover:bg-secondary"
-      >
-        <Lock className="h-4 w-4" />
-        Change password
-        <ChevronDown
-          className="ml-auto h-4 w-4 transition-transform duration-300"
-          style={{ transform: isPasswordOpen ? "rotate(180deg)" : "rotate(0deg)" }}
-        />
-      </Button>
-
-      {/* Animated Dropdown */}
-      <div
-        style={{
-          height: contentHeight,
-          overflow: "hidden",
-          transition: "height 300ms cubic-bezier(0.4, 0, 0.2, 1)",
-        }}
-      >
-        <div ref={contentRef}>
-          <div className="rounded-xl border border-border bg-secondary/30 p-4 space-y-4">
-            {/* Current Password */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium text-muted-foreground">Current password</Label>
-              <div className="relative">
-                <Input
-                  type={showCurrent ? "text" : "password"}
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  disabled={isLoading}
-                  placeholder="Enter current password"
-                  className="h-9 rounded-lg border-border bg-background pr-9 text-sm placeholder:text-muted-foreground/50 focus-visible:ring-1 focus-visible:ring-ring"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowCurrent((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                  tabIndex={-1}
-                >
-                  {showCurrent ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            {/* New Password */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium text-muted-foreground">New password</Label>
-              <div className="relative">
-                <Input
-                  type={showNew ? "text" : "password"}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  disabled={isLoading}
-                  placeholder="Enter new password"
-                  className="h-9 rounded-lg border-border bg-background pr-9 text-sm placeholder:text-muted-foreground/50 focus-visible:ring-1 focus-visible:ring-ring"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowNew((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                  tabIndex={-1}
-                >
-                  {showNew ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Confirm Password */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-medium text-muted-foreground">Confirm new password</Label>
-              <div className="relative">
-                <Input
-                  type={showConfirm ? "text" : "password"}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  disabled={isLoading}
-                  placeholder="Confirm new password"
-                  className="h-9 rounded-lg border-border bg-background pr-9 text-sm placeholder:text-muted-foreground/50 focus-visible:ring-1 focus-visible:ring-ring"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirm((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                  tabIndex={-1}
-                >
-                  {showConfirm ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>
-              </div>
-            </div>
-
-            {/* Error message */}
-            {error && (
-              <p className="text-xs text-destructive">{error}</p>
-            )}
-            
-            {/* Success message */}
-            {success && (
-              <p className="text-xs text-green-500">{success}</p>
-            )}
-
-            {/* Action Buttons */}
-            <div className="flex gap-2 pt-1">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={isLoading}
-                onClick={handleCancel}
-                className="h-9 flex-1 rounded-xl border-border text-foreground text-sm transition-all duration-200 hover:bg-secondary"
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                onClick={handlePasswordSubmit}
-                disabled={isLoading}
-                className="h-9 flex-1 rounded-xl text-sm transition-all duration-200"
-              >
-                {isLoading ? "Updating..." : "Update password"}
-              </Button>
-            </div>
-          </div>
+    <div className="max-w-2xl space-y-4">
+      <form onSubmit={update} onChange={event => {
+        const data = new FormData(event.currentTarget)
+        onDirtyChange([...data.values()].some(Boolean))
+        setError("")
+        setSuccess(false)
+      }} className="space-y-4 rounded-xl border bg-card p-4 sm:p-6">
+        <div>
+          <h3 className="text-lg font-semibold tracking-tight">Change password</h3>
+          <p id="password-hint" className="mt-1 text-sm text-foreground/70">Use at least 8 characters for your new password.</p>
         </div>
-      </div>
+        <fieldset disabled={saving || isLoading} className="space-y-4">
+          <PasswordField name="current" label="Current password" />
+          <PasswordField name="new" label="New password" />
+          <PasswordField name="confirm" label="Confirm new password" invalid={error === "The new passwords don’t match."} />
+        </fieldset>
+        {error && <p id="password-error" role="alert" className="text-sm text-foreground">{error}</p>}
+        {success && <p role="status" className="text-sm text-online">Password updated.</p>}
+        <Button type="submit" disabled={saving || isLoading} className="min-h-11 text-background">{saving ? "Updating…" : "Update password"}</Button>
+      </form>
+      <section className="rounded-xl border bg-card p-4 sm:p-6">
+        <h3 className="text-lg font-semibold tracking-tight">Session</h3>
+        <Button variant="outline" className="mt-3 min-h-11" disabled={isLoading} onClick={onSignOut}><LogOut /> Sign out</Button>
+      </section>
+      <section className="rounded-xl border border-destructive/60 bg-destructive/5 p-4 sm:p-6">
+        <h3 className="text-lg font-semibold tracking-tight">Delete account</h3>
+        <p className="mt-1 text-sm text-foreground/75">Permanently delete your ChatSpark account.</p>
+        <Button variant="destructive" className="mt-3 min-h-11" disabled={isLoading} onClick={onDeleteAccount}><Trash2 /> Delete account</Button>
+      </section>
+      {activityError && <p role="alert" className="text-sm">{activityError}</p>}
+    </div>
+  )
+}
 
-      {/* Danger zone */}
-      <div className="mt-6 pt-6 border-t border-border">
-        <h3 className="mb-4 text-xs font-medium uppercase tracking-wider text-destructive">
-          Danger Zone
-        </h3>
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={isLoading}
-            onClick={onSignOut}
-            className="h-10 flex-1 gap-2 rounded-xl border-border text-foreground transition-all duration-200 hover:bg-secondary"
-          >
-            <Lock className="h-4 w-4" />
-            Sign out
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={isLoading}
-            onClick={onDeleteAccount}
-            className="h-10 flex-1 gap-2 rounded-xl border-destructive/50 text-destructive transition-all duration-200 hover:bg-destructive/10 hover:border-destructive"
-          >
-            <Trash2 className="h-4 w-4" />
-            Delete account
-          </Button>
-        </div>
+function PasswordField({ name, label, invalid }: { name: string; label: string; invalid?: boolean }) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={"password-" + name}>{label}</Label>
+      <div className="relative">
+        <Input id={"password-" + name} name={name} type={visible ? "text" : "password"}
+          autoComplete={name === "current" ? "current-password" : "new-password"} required
+          minLength={name === "current" ? undefined : 8} aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? "password-error" : name !== "current" ? "password-hint" : undefined}
+          className="h-11 rounded-lg bg-input pr-12 text-base" />
+        <Button type="button" variant="ghost" size="icon" aria-label={(visible ? "Hide " : "Show ") + label.toLowerCase()}
+          className="absolute inset-y-0 right-0 size-11" onClick={() => setVisible(value => !value)}>
+          {visible ? <EyeOff /> : <Eye />}
+        </Button>
       </div>
     </div>
   )

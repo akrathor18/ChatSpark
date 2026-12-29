@@ -1,55 +1,23 @@
 "use client"
 
-import { Bell, Mail, Volume2 } from "lucide-react"
+import { Bell } from "lucide-react"
 import { Switch } from "@/components/ui/switch"
-import { Slider } from "@/components/ui/slider"
-import { SettingsState } from "../types"
+import { SavedPreferences } from "../types"
 
-interface NotificationSettingsProps {
-  settings: SettingsState
-  setSettings: (settings: SettingsState) => void
-}
-
-export function NotificationSettings({ settings, setSettings }: NotificationSettingsProps) {
-  const updateSetting = (key: keyof SettingsState, value: any) => {
-    setSettings({ ...settings, [key]: value })
-  }
-
+export function NotificationSettings({ settings, setSettings, disabled }: {
+  settings: SavedPreferences
+  setSettings: (settings: SavedPreferences) => void
+  disabled: boolean
+}) {
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-secondary">
-            <Bell className="h-4 w-4 text-foreground" />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-foreground">Push notifications</p>
-            <p className="text-xs text-muted-foreground">Receive message alerts on your device</p>
-          </div>
-        </div>
-        <Switch
-          checked={settings.notifications}
-          onCheckedChange={(checked) => updateSetting("notifications", checked)}
-          className="data-[state=checked]:bg-primary"
-        />
-      </div>
-
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-secondary">
-            <Mail className="h-4 w-4 text-foreground" />
-          </div>
-          <div>
-            <p className="text-sm font-medium text-foreground">Email notifications</p>
-            <p className="text-xs text-muted-foreground">Receive updates via email</p>
-          </div>
-        </div>
-        <Switch
-          checked={settings.emailNotifications}
-          onCheckedChange={(checked) => updateSetting("emailNotifications", checked)}
-          className="data-[state=checked]:bg-primary"
-        />
-      </div>
-    </div>
+    <label className="flex min-h-14 cursor-pointer items-center gap-3">
+      <span className="grid size-10 shrink-0 place-items-center rounded-lg border bg-secondary text-primary"><Bell size={17} /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">Browser message alerts</span>
+        <span className="mt-0.5 block text-sm text-foreground/70">Show alerts when this tab is in the background and browser permission is granted.</span>
+      </span>
+      <Switch aria-label="Browser message alerts" disabled={disabled} checked={settings.notifications}
+        onCheckedChange={notifications => setSettings({ ...settings, notifications })} />
+    </label>
   )
 }

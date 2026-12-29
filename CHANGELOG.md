@@ -15,11 +15,15 @@ in this file.
 - AGENTS.md with development guidelines.
 
 ### Changed
+- Redesign Settings as a category workspace with separate profile identity, clearer password feedback, and unsaved change protection.
+- Refresh conversation navigation, message presentation and the composer, with dedicated mobile views, conversation drafts and accessible message actions.
 - Redesign the public homepage around a sample conversation, highlighted code, privacy controls, and a clearly labeled unreleased offline messaging preview.
 - Gate private chat visibility and durable outbox replay on completed reconnect authorization and current server-state recovery.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Show conversation starters only after current authorized history confirms that the conversation is empty.
+- Match Settings controls to supported browser alerts and remove inactive composer attachment controls.
 - Keep login and registration free of routine session notices after logout.
 - Show actionable send failures and log delivery codes without logging message content or connection details.
 - Keep the chat layout and composer mounted during reconnect checks, masking private content until authorization and refresh complete.

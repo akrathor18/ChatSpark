@@ -36,7 +36,15 @@ Shared concerns include:
 2. On socket connect, it emits `register_user` and `get_online_users`.
 3. Each outgoing operation gets a UUID `clientMessageId`. The chat hook retains it for retries of a draft that the socket rejected before dispatch. The REST helper accepts an existing submission ID for an explicit retry.
 4. REST and Socket.IO both use `createMessage`. A keyed send atomically commits the encrypted message and conversation summary. Socket delivery is emitted after commit with viewer-specific reply projection. The REST path keeps its HTTP response semantics and returns 201 for creation or 200 for an identical retry.
-5. The initiating socket receives a sender-only `message_confirmed` on a successful duplicate. A canonical message ID, sender's `clientMessageId`, and legacy `tempId` support optimistic reconciliation. A duplicate confirmation can settle a matching pending row. A fresh authorized history page can also confirm an uncertain send. The client does not replay dispatched messages or process an outbox.
+5. The initiating socket receives a sender-only `message_confirmed` on a successful duplicate. A canonical message ID, sender's `clientMessageId`, and legacy `tempId` support optimistic reconciliation. A duplicate confirmation can settle a matching pending row. A fresh authorized history page can also confirm an uncertain send. Durable outbox replay uses the separate flow below.
+
+### Settings and chat presentation
+
+Settings switches between Profile, Notifications, Privacy and Security at `/profile`. Dirty profile and password fields survive category changes and trigger a prompt on navigation away. Avatar changes and supported preferences use their existing independent writes.
+
+Chat uses a split workspace from 768 CSS pixels and separate list and conversation views below that width. Text drafts and reading positions are held in the mounted chat UI by conversation. A returned reading position can be restored when its anchor row is in the loaded history. The starter panel requires synchronized, authorized history and a successful empty response. The session and reconnect gates still control access to private chat.
+
+The Node test runner drives Chromium over DevTools in `client/test/browser-session.integration.mjs`. After building the client, set `CHROME_PATH` and `CHATSPARK_UI_BROWSER=1`, then run `node --test --test-name-pattern "visible message anchored" test/browser-session.integration.mjs` from `client/`. Optionally set `CHATSPARK_UI_SCREENSHOTS` to a local output directory.
 
 ### IndexedDB foundation
 

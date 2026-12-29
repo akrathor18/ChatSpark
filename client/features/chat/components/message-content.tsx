@@ -1,7 +1,7 @@
 "use client"
-import { captureSession, sessionTimeout } from "@/lib/session";
+import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
-import React, { useState, useMemo, memo } from "react"
+import React, { useState, memo } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter"
@@ -69,7 +69,7 @@ export const MessageContent = memo(({ content, isSent }: MessageContentProps) =>
   const isMarkdown = /[`*_#>-]/.test(content)
   if (!isMarkdown) {
     return (
-      <div className={cn(isSent ? "text-white" : "text-foreground")}>
+      <div className="min-w-0 text-foreground">
         <p className="whitespace-pre-wrap leading-relaxed">
           {content.split(/(https?:\/\/[^\s]+)/g).map((part, index) => {
             const isUrl = /^https?:\/\/[^\s]+$/.test(part)
@@ -83,7 +83,7 @@ export const MessageContent = memo(({ content, isSent }: MessageContentProps) =>
                   rel="noopener noreferrer"
                   className={cn(
                     "underline underline-offset-4 break-all transition-colors",
-                    isSent ? "text-white hover:text-white/80" : "text-primary hover:text-primary/80"
+                    isSent ? "text-foreground hover:text-primary" : "text-primary hover:text-primary/80"
                   )}
                 >
                   {part}
@@ -98,45 +98,28 @@ export const MessageContent = memo(({ content, isSent }: MessageContentProps) =>
     )
   }
 
-  const renderedMarkdown = useMemo(() => {
     return (
       <div
         className={cn(
-          "prose prose-sm max-w-none dark:prose-invert",
+          "prose prose-sm min-w-0 max-w-none dark:prose-invert",
           "prose-p:leading-relaxed prose-pre:my-2 prose-pre:p-0 prose-pre:bg-transparent",
           "prose-code:text-inherit prose-code:bg-black/10 prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-code:before:content-none prose-code:after:content-none",
-          isSent ? "text-white prose-p:text-white/95" : "text-foreground"
+          "text-foreground"
         )}
         suppressHydrationWarning
       >
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           components={{
-            code({ node, className, children, ...props }) {
-              const match = /language-(\w+)/.exec(className || "")
-              const language = match ? match[1] : ""
-
-              if (match) {
-                return (
-                  <CodeBlock
-                    language={language}
-                    value={String(children).replace(/\n$/, "")}
-                  />
-                )
-              }
-
-              // Inline code
-              return (
-                <code className={className} {...props}>
-                  {children}
-                </code>
-              )
-            },
-
-            // Remove the <pre> wrapper — CodeBlock owns its own container
             pre({ children }) {
-              return <>{children}</>
+              if (React.isValidElement<{ className?: string; children?: React.ReactNode }>(children)) {
+                return <CodeBlock language={children.props.className?.match(/language-([^\s]+)/)?.[1] ?? ""}
+                  value={String(children.props.children ?? "").replace(/\n$/, "")} />
+              }
+              return <pre className="overflow-auto">{children}</pre>
             },
+
+            table: ({ children }) => <div className="max-w-full overflow-x-auto" role="region" aria-label="Message table" tabIndex={0}><table>{children}</table></div>,
 
             p: ({ children }) => (
               <p className="mb-1 last:mb-0">{children}</p>
@@ -148,7 +131,7 @@ export const MessageContent = memo(({ content, isSent }: MessageContentProps) =>
                 rel="noopener noreferrer"
                 className={cn(
                   "underline underline-offset-4 transition-colors break-all",
-                  isSent ? "text-white hover:text-white/80" : "text-primary hover:text-primary/80"
+                  isSent ? "text-foreground hover:text-primary" : "text-primary hover:text-primary/80"
                 )}
               >
                 {children}
@@ -172,9 +155,6 @@ export const MessageContent = memo(({ content, isSent }: MessageContentProps) =>
         </ReactMarkdown>
       </div>
     )
-  }, [content, isSent])
-
-  return renderedMarkdown
 })
 
 MessageContent.displayName = "MessageContent"
@@ -185,7 +165,7 @@ interface CodeBlockProps {
 }
 
 const CodeBlock = memo(({ language, value }: CodeBlockProps) => {
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<"copied" | "failed" | null>(null)
   const [isVisible, setIsVisible] = useState(false)
   const containerRef = React.useRef<HTMLDivElement>(null)
 
@@ -207,19 +187,25 @@ const CodeBlock = memo(({ language, value }: CodeBlockProps) => {
     return () => observer.disconnect()
   }, [])
 
-  const copyToClipboard = () => {
-    navigator.clipboard.writeText(value)
-    setCopied(true)
-    sessionTimeout(captureSession(), () => setCopied(false), 2000)
+  const copyToClipboard = async () => {
+    const scope = captureSession()
+    if (!isCurrentSession(scope)) return
+    try {
+      await navigator.clipboard.writeText(value)
+      if (isCurrentSession(scope)) setCopyState("copied")
+    } catch {
+      if (isCurrentSession(scope)) setCopyState("failed")
+    }
+    sessionTimeout(scope, () => setCopyState(null), 2500)
   }
 
   return (
-    <div className="group relative my-3 overflow-hidden rounded-xl border border-white/10 bg-[#1e1e1e] shadow-2xl">
+    <div className="group relative my-1 max-w-full min-w-0 overflow-hidden rounded-lg border bg-background">
       {/* Header */}
-      <div className="flex items-center justify-between bg-white/5 px-4 py-2">
-        <div className="flex items-center gap-2">
-          <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
-          <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80">
+      <div className="flex min-w-0 items-center justify-between gap-2 border-b bg-card pl-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <Terminal className="size-3.5 shrink-0 text-primary" />
+          <span className="truncate font-mono text-xs text-foreground/75">
             {language || "code"}
           </span>
         </div>
@@ -227,24 +213,31 @@ const CodeBlock = memo(({ language, value }: CodeBlockProps) => {
           variant="ghost"
           size="icon"
           onClick={copyToClipboard}
-          className="h-7 w-7 rounded-md text-muted-foreground hover:bg-white/10 hover:text-white transition-all duration-200"
+          aria-label="Copy code"
+          className="size-11 shrink-0 rounded-md text-foreground/75 hover:bg-secondary hover:text-foreground"
         >
-          {copied ? (
-            <Check className="h-3.5 w-3.5 text-green-400" />
+          {copyState === "copied" ? (
+            <Check className="h-3.5 w-3.5 text-online" />
           ) : (
             <Copy className="h-3.5 w-3.5" />
           )}
         </Button>
       </div>
+      <p role="status" className={copyState === "failed" ? "px-3 py-1 text-xs" : "sr-only"}>
+        {copyState === "copied" ? "Code copied." : copyState === "failed" ? "Couldn’t copy code. Select it to copy it manually." : ""}
+      </p>
 
       {/* Code */}
       <div
         ref={containerRef}
-        className="min-h-[40px] max-h-[350px] overflow-auto scrollbar-thin scrollbar-thumb-white/10 scrollbar-track-transparent"
+        role="region"
+        aria-label={language ? language + " code" : "Code snippet"}
+        tabIndex={0}
+        className="max-h-[350px] min-h-10 max-w-full overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         {isVisible ? (
           <SyntaxHighlighter
-            language={language || "typescript"}
+            language={language || "text"}
             style={atomOneDark}
             customStyle={{
               margin: 0,
@@ -262,9 +255,7 @@ const CodeBlock = memo(({ language, value }: CodeBlockProps) => {
             {value}
           </SyntaxHighlighter>
         ) : (
-          <div className="p-4 text-xs text-muted-foreground/50 italic">
-            Loading code...
-          </div>
+          <pre className="m-0 whitespace-pre bg-transparent p-4 font-mono text-[13px] leading-[1.6]">{value}</pre>
         )}
       </div>
     </div>

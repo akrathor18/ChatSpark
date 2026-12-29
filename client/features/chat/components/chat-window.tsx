@@ -1,7 +1,7 @@
 "use client"
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
-import { useMemo, memo, useState, useRef, useEffect } from "react"
+import { useMemo, memo, useState, useRef, useEffect, useLayoutEffect } from "react"
 import dynamic from "next/dynamic"
 import { useTheme } from "next-themes"
 import { Theme } from "emoji-picker-react"
@@ -16,13 +16,9 @@ import {
 } from "@/components/ui/dropdown-menu"
 
 import {
-  Phone,
-  Video,
   MoreHorizontal,
-  Paperclip,
   Smile,
   Send,
-  ImageIcon,
   Check,
   CheckCheck,
   CircleAlert,
@@ -31,12 +27,10 @@ import {
   Sparkles,
   ArrowLeft,
   Clock,
-  AlertCircle,
   Trash2,
   ShieldBan,
   ShieldCheck,
   Undo2,
-  Reply,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { Message, ChatUser } from "../containers/ChatContainer"
@@ -50,8 +44,8 @@ import NoMessage from "./no-message"
 import { MessageContextMenu } from "./message-context-menu"
 import { ReplyPreviewBar } from "./reply-preview-bar"
 
-import ChatSkeleton from "./chat-skeleton"
 import ChatWindowSkeleton from "./chatWindow-skeleton"
+import styles from "./chat-workspace.module.css"
 
 const EmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false })
 
@@ -64,6 +58,9 @@ interface ChatWindowLayoutProps {
   inputRef: React.RefObject<HTMLTextAreaElement | null>
   onSend: () => void
   deliveryReady: boolean
+  historyReady: boolean
+  emptyConfirmed: boolean
+  isSubmitting: boolean
   deliveryNotice: string
   sendIssue?: string
   onInputChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void
@@ -102,6 +99,9 @@ export function ChatWindow({
   inputRef,
   onSend,
   deliveryReady,
+  historyReady,
+  emptyConfirmed,
+  isSubmitting,
   deliveryNotice,
   sendIssue,
   onInputChange,
@@ -135,6 +135,17 @@ export function ChatWindow({
   const { typingUsers, selectedConversationId } = useConversationStore()
   const { resolvedTheme } = useTheme()
   const scrollerRef = usePrependAnchor(selectedConversationId, firstItemIndex, virtuosoRef)
+  const positions = useRef(new Map<string, { id: string; offset: number }>())
+  const tail = useRef(true)
+  const [emojiOpen, setEmojiOpen] = useState(false)
+  const remembered = selectedConversationId ? positions.current.get(selectedConversationId) : undefined
+  const rememberedIndex = remembered ? messages.findIndex(message => message.id === remembered.id) : -1
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!input || CSS.supports("field-sizing", "content")) return
+    input.style.height = "auto"
+    input.style.height = input.scrollHeight + "px"
+  }, [inputValue, inputRef, user, isBlockedByMe, isBlockedMe])
 
   const isOtherTyping = useMemo(() => {
     if (!selectedConversationId) return false
@@ -142,45 +153,47 @@ export function ChatWindow({
     return Object.keys(typers).length > 0
   }, [typingUsers, selectedConversationId])
 
-  if (isLoading && messages.length === 0) {
-    return <ChatWindowSkeleton />
-  }
-
   if (!user) {
+    if (selectedConversationId) return (
+      <div className="flex h-full min-h-0 flex-col">
+        <header className="flex shrink-0 items-center gap-3 border-b bg-card px-3 py-2">
+          <Button variant="ghost" size="icon" aria-label="Back to conversations" onClick={onBack} className="size-11 md:hidden"><ArrowLeft /></Button>
+          <span role="status" className="text-sm">{historyError || "Opening conversation…"}</span>
+        </header>
+        {historyError ? <Button className="m-auto min-h-11" onClick={onRetryHistory}>Retry loading history</Button> : <ChatWindowSkeleton />}
+      </div>
+    )
     return (
-      <div className="flex h-full flex-col items-center justify-center bg-background/50">
-        <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-primary/10 ring-1 ring-primary/20">
-          <Sparkles className="h-9 w-9 text-primary" />
+      <div className={styles.welcome}>
+        <div className="m-auto">
+          <span className="mx-auto grid size-14 place-items-center rounded-xl border border-primary/25 bg-primary/10 text-primary"><Sparkles size={25} /></span>
+          <h2 className="mt-5 text-3xl font-semibold tracking-[-.045em]">Your conversations</h2>
+          <p className="mt-2 text-sm text-foreground/70">Choose a conversation or start a new chat.</p>
         </div>
-        <h2 className="mt-6 text-xl font-semibold text-foreground">
-          Welcome to ChatSpark
-        </h2>
-        <p className="mt-2 max-w-xs text-center text-sm leading-relaxed text-muted-foreground">
-          Select a conversation to start messaging with your team.
-        </p>
       </div>
     )
   }
 
   return (
-    <div className="flex h-full flex-col bg-background overflow-hidden relative">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
       {/* Header */}
-      <header className="flex shrink-0 items-center justify-between border-b border-border bg-card/50 px-4 py-3 z-10">
-        <div className="flex items-center gap-3">
+      <header className="z-10 flex min-h-16 shrink-0 items-center justify-between gap-2 border-b bg-card px-2 py-2 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           {onBack && (
             <Button
               variant="ghost"
               size="icon"
               onClick={onBack}
-              className="mr-1 h-9 w-9 rounded-lg text-muted-foreground transition-colors duration-200 hover:bg-secondary hover:text-foreground md:hidden"
+              aria-label="Back to conversations"
+              className="size-11 shrink-0 rounded-lg text-foreground/75 md:hidden"
             >
               <ArrowLeft className="h-5 w-5" />
             </Button>
           )}
-          <div className="relative">
-            <Avatar className="h-10 w-10 ring-2 ring-border">
-              <AvatarImage src={user.avatar} alt={user.name} />
-              <AvatarFallback className="bg-secondary text-sm font-medium text-foreground">
+          <div className="relative shrink-0">
+            <Avatar className="size-10 rounded-xl border border-primary/20">
+              <AvatarImage src={user.avatar} alt="" />
+              <AvatarFallback className="rounded-xl bg-primary/10 text-sm font-semibold text-primary">
                 {user.name.slice(0, 2).toUpperCase()}
               </AvatarFallback>
             </Avatar>
@@ -188,25 +201,23 @@ export function ChatWindow({
               <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-card bg-online" />
             )}
           </div>
-          <div>
-            <h2 className="text-sm font-semibold text-foreground truncate max-w-[120px] sm:max-w-none">
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold sm:text-base">
               {user.name}
             </h2>
-            <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              {user.isOnline ? "Active now" : formatLastSeen(user.lastSeen)}
+            <p className="truncate text-xs text-foreground/70">
+              {user.isOnline ? "Active now" : user.lastSeen ? formatLastSeen(user.lastSeen) : user.username ? `@${user.username}` : ""}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1">
-          {/* <Button variant="ghost" size="icon" className="h-9 w-9 rounded-lg text-muted-foreground"><Phone className="h-4 w-4" /></Button>
-          <Button variant="ghost" size="icon" className="h-9 w-9 rounded-lg text-muted-foreground"><Video className="h-4 w-4" /></Button> */}
+        <div className="flex shrink-0 items-center gap-1">
           <DropdownMenu>
-            <DropdownMenuTrigger aria-label="Conversation options" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "h-9 w-9 rounded-lg text-muted-foreground")}>
+            <DropdownMenuTrigger aria-label="Conversation options" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-11 rounded-lg text-foreground/75")}>
               <MoreHorizontal className="h-4 w-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               {offlineSnapshotAction && (
-                <DropdownMenuItem onClick={offlineSnapshotAction.run} disabled={offlineSnapshotAction.disabled}>
+                <DropdownMenuItem className="min-h-11" onClick={offlineSnapshotAction.run} disabled={offlineSnapshotAction.disabled}>
                   <Download className="mr-2 size-4" />
                   {offlineSnapshotAction.label}
                 </DropdownMenuItem>
@@ -214,7 +225,7 @@ export function ChatWindow({
               {isBlockedByMe ? (
                 <DropdownMenuItem
                   onClick={onUnblockUser}
-                  className="cursor-pointer"
+                  className="min-h-11 cursor-pointer"
                 >
                   <ShieldCheck className="mr-2 h-4 w-4" />
                   Unblock User
@@ -222,7 +233,7 @@ export function ChatWindow({
               ) : (
                 <DropdownMenuItem
                   onClick={onBlockUser}
-                  className="text-destructive focus:text-destructive focus:bg-destructive/10 cursor-pointer"
+                  className="min-h-11 cursor-pointer"
                 >
                   <ShieldBan className="mr-2 h-4 w-4" />
                   Block User
@@ -230,7 +241,7 @@ export function ChatWindow({
               )}
               <DropdownMenuItem
                 onClick={onDeleteChat}
-                className="text-destructive focus:text-destructive focus:bg-destructive/10 cursor-pointer"
+                className="min-h-11 cursor-pointer"
               >
                 <Trash2 className="mr-2 h-4 w-4" />
                 Delete Chat
@@ -241,14 +252,22 @@ export function ChatWindow({
       </header>
 
       {/* Messages */}
-      <div className="flex-1 min-h-0 bg-background/50 relative">
+      <div className="relative min-h-0 min-w-0 flex-1">
         {messages.length === 0 ? (
           historyError ? (
-            <div className="grid h-full place-content-center gap-2 text-center text-sm text-muted-foreground">
-              <p role="status">{historyError}</p>
-              <button type="button" className="underline" onClick={onRetryHistory}>Retry loading history</button>
+            <div className="grid h-full place-content-center justify-items-center gap-2 overflow-y-auto p-3 text-center text-sm text-foreground/75">
+              <p role="alert">{historyError}</p>
+              <Button variant="outline" className="min-h-11" onClick={onRetryHistory}>Retry loading history</Button>
             </div>
-          ) : <NoMessage user={user} onSendMessage={setInputValue} />
+          ) : isLoading || !historyReady ? <ChatWindowSkeleton /> :
+            emptyConfirmed ? <NoMessage user={user} onStart={isBlockedByMe || isBlockedMe ? undefined : text => {
+              if (!inputValue.trim()) setInputValue(text)
+              inputRef.current?.focus()
+            }} /> :
+              <div className="grid h-full place-content-center gap-2 text-center text-sm text-foreground/75">
+                <p>No messages to display.</p>
+                <Button variant="outline" className="min-h-11" onClick={onRetryHistory}>Refresh history</Button>
+              </div>
         ) : (
           <Virtuoso
             key={selectedConversationId}
@@ -258,9 +277,25 @@ export function ChatWindow({
             data={messages}
             computeItemKey={(_index, message) => message.renderKey ?? message.id}
             increaseViewportBy={{ top: 300, bottom: 300 }}
-            initialTopMostItemIndex={Math.max(0, messages.length - 1)}
-            followOutput="smooth"
-            atBottomStateChange={onAtBottomChange}
+            initialTopMostItemIndex={remembered && rememberedIndex >= 0 ?
+              { index: rememberedIndex, align: "start", offset: remembered.offset } : Math.max(0, messages.length - 1)}
+            followOutput={() => tail.current ? (window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth") : false}
+            atBottomStateChange={atBottom => {
+              tail.current = atBottom
+              onAtBottomChange(atBottom)
+              if (atBottom && selectedConversationId) positions.current.delete(selectedConversationId)
+            }}
+            onScroll={event => {
+              const element = event.currentTarget
+              if (!selectedConversationId || !(element instanceof HTMLElement) || tail.current) return
+              const top = element.getBoundingClientRect().top
+              for (const row of element.querySelectorAll<HTMLElement>("[data-message-id]")) {
+                if (!row.dataset.messageId || row.getBoundingClientRect().bottom <= top + 2) continue
+                const item = row.closest("[data-item-index]") ?? row
+                positions.current.set(selectedConversationId, { id: row.dataset.messageId, offset: top - item.getBoundingClientRect().top })
+                break
+              }
+            }}
             alignToBottom
             startReached={() => {
               if (hasMore && !isLoadingOlder && !olderHistoryError && !historyError) onLoadOlder?.();
@@ -300,13 +335,13 @@ export function ChatWindow({
               Header: () => (
                 <div className="flex h-10 items-center justify-center">
                   {isLoadingOlder && (
-                    <div className="flex items-center gap-2 text-[10px] text-muted-foreground animate-pulse">
-                      <Clock className="h-3 w-3 animate-spin" />
+                    <div role="status" className="flex items-center gap-2 text-xs text-foreground/70">
+                      <Clock className="h-3 w-3 motion-safe:animate-pulse" />
                       <span>Loading history...</span>
                     </div>
                   )}
                   {olderHistoryError && !isLoadingOlder && (
-                    <button type="button" className="px-2 text-xs text-muted-foreground underline"
+                    <button type="button" className="min-h-10 px-2 text-xs text-foreground/75 underline"
                       title={olderHistoryError} onClick={onLoadOlder}>
                       Retry loading older messages
                     </button>
@@ -319,8 +354,8 @@ export function ChatWindow({
                     <div className="mt-1 px-4 flex justify-start">
                       <div className="flex flex-col items-start">
                         <div className="rounded-2xl rounded-bl-md bg-secondary px-4 py-3 shadow-sm ring-1 ring-border/40">
-                          <div className="flex items-center gap-1.5 font-medium text-xs text-muted-foreground">
-                            Typing...
+                          <div role="status" className="flex items-center gap-1.5 text-xs font-medium text-foreground/75">
+                            {user.name} is typing…
                           </div>
                         </div>
                       </div>
@@ -336,7 +371,7 @@ export function ChatWindow({
 
       {/* Input / Blocked Banner */}
       {isBlockedByMe ? (
-        <div className="shrink-0 border-t border-border bg-card/30 p-3 pb-safe z-10">
+        <div className={`${styles.composer} z-10 shrink-0 border-t bg-card p-2 sm:px-5`}>
           <div className="flex items-center justify-between gap-3 rounded-2xl bg-destructive/5 border border-destructive/20 px-4 py-3">
             <div className="flex items-center gap-2.5">
               <ShieldBan className="h-4 w-4 text-destructive shrink-0" />
@@ -348,14 +383,14 @@ export function ChatWindow({
               onClick={onUnblockUser}
               variant="ghost"
               size="sm"
-              className="h-8 px-3 text-xs font-medium text-primary hover:bg-primary/10 hover:text-primary transition-all duration-200"
+              className="min-h-11 px-3 text-sm font-medium text-primary hover:bg-primary/10 hover:text-primary"
             >
               Unblock
             </Button>
           </div>
         </div>
       ) : isBlockedMe ? (
-        <div className="shrink-0 border-t border-border bg-card/30 p-3 pb-safe z-10">
+        <div className={`${styles.composer} z-10 shrink-0 border-t bg-card p-2 sm:px-5`}>
           <div className="flex items-center gap-2.5 rounded-2xl bg-secondary/80 border border-border px-4 py-3">
             <ShieldBan className="h-4 w-4 text-muted-foreground shrink-0" />
             <span className="text-sm text-muted-foreground">
@@ -364,8 +399,9 @@ export function ChatWindow({
           </div>
         </div>
       ) : (
-        <div className="shrink-0 border-t border-border bg-card/30 p-3 pb-safe z-10">
-          {sendIssue && <p role="alert" className="mb-2 text-xs text-destructive">{sendIssue}</p>}
+        <div className={`${styles.composer} z-10 shrink-0 border-t bg-card p-2 sm:px-5`}>
+          {sendIssue && <p role="alert" className="mb-2 text-xs text-foreground">{sendIssue}</p>}
+          {!deliveryReady && !sendIssue && <p role="status" className="mb-1 text-xs text-foreground/75">{deliveryNotice}</p>}
           {/* Reply preview bar */}
           {replyingTo && (
             <ReplyPreviewBar
@@ -373,24 +409,20 @@ export function ChatWindow({
               onCancel={() => onCancelReply?.()}
             />
           )}
-          <div className="flex items-end gap-2 rounded-2xl bg-input px-3 py-2 ring-1 ring-border/50 focus-within:ring-primary/40 transition-all duration-200">
-            <div className="flex shrink-0 items-center gap-0.5 pb-0.5">
-              <Button variant="ghost" size="icon" className="h-8 w-8 rounded-lg text-muted-foreground"><Paperclip className="h-4 w-4" /></Button>
-              <Button variant="ghost" size="icon" className="hidden h-8 w-8 rounded-lg text-muted-foreground sm:flex"><ImageIcon className="h-4 w-4" /></Button>
-            </div>
+          <div className="mx-auto flex max-w-5xl items-end gap-1 rounded-xl border bg-input p-1 focus-within:border-ring">
             <textarea
               ref={inputRef}
               value={inputValue}
               onChange={onInputChange}
               onKeyDown={onKeyDown}
+              aria-label="Message"
               placeholder="Type a message..."
               rows={1}
-              className="max-h-32 min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-sm text-foreground focus:outline-none"
-              style={{ lineHeight: "1.5" }}
+              className="min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2.5 text-base leading-6 text-foreground outline-none placeholder:text-foreground/65"
             />
-            <div className="flex shrink-0 items-center gap-0.5 pb-0.5">
-              <DropdownMenu>
-                <DropdownMenuTrigger className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "hidden h-8 w-8 rounded-lg text-muted-foreground sm:flex")}>
+            <div className="flex shrink-0 items-center gap-1">
+              <DropdownMenu open={emojiOpen} onOpenChange={setEmojiOpen}>
+                <DropdownMenuTrigger aria-label="Choose an emoji" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "size-11 rounded-lg text-foreground/75")}>
                   <Smile className="h-4 w-4" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="end" className="p-0 border-none bg-transparent shadow-none w-auto">
@@ -398,19 +430,23 @@ export function ChatWindow({
                     <EmojiPicker
                       onEmojiClick={(emojiData) => {
                         setInputValue(inputValue + emojiData.emoji)
+                        setEmojiOpen(false)
                       }}
                       theme={resolvedTheme === "light" ? Theme.LIGHT : Theme.DARK}
-                      autoFocusSearch={true}
+                      width="min(320px, calc(100vw - 24px))"
+                      height="min(360px, 52dvh)"
+                      autoFocusSearch={false}
                     />
                   </div>
                 </DropdownMenuContent>
               </DropdownMenu>
               <Button
                 onClick={onSend}
-                disabled={!inputValue.trim() || !deliveryReady}
+                disabled={!inputValue.trim() || !deliveryReady || isSubmitting}
+                aria-label={isSubmitting ? "Submitting message" : "Send message"}
                 title={deliveryReady ? "Send message" : deliveryNotice}
                 size="icon"
-                className="h-8 w-8 rounded-lg bg-primary text-primary-foreground shadow-sm shadow-primary/30 hover:bg-primary/90 hover:shadow-md transition-all duration-200 disabled:opacity-40"
+                className="size-11 rounded-lg bg-primary text-background hover:bg-primary/90 disabled:opacity-40"
               >
                 <Send className="h-4 w-4" />
               </Button>
@@ -500,6 +536,7 @@ const MessageItem = memo(({
   }
 
   const handleSaveEdit = async () => {
+    if (isSaving) return
     const trimmed = editContent.trim()
     if (!trimmed) {
       setEditError("Message cannot be empty.")
@@ -531,14 +568,14 @@ const MessageItem = memo(({
     <div
       data-message-id={message.id}
       className={cn(
-        "flex px-4 py-0",
+        "mx-auto flex max-w-6xl px-3 sm:px-6",
         message.isSent ? "justify-end" : "justify-start",
         prevSame ? "pt-0.5" : "pt-3"
       )}
     >
       <div
         className={cn(
-          "flex min-w-0 max-w-[85%] flex-col sm:max-w-[70%]",
+          "flex min-w-0 max-w-[calc(100%-44px)] flex-col sm:max-w-[78%]",
           message.isSent ? "items-end" : "items-start"
         )}
       >
@@ -548,11 +585,11 @@ const MessageItem = memo(({
             className={cn(
               "mb-1 max-w-full rounded-lg px-3 py-1.5",
               "border-l-2 border-l-primary/50",
-              "bg-accent/40 text-[12px] text-muted-foreground",
+              "bg-secondary text-xs text-foreground/80",
               "line-clamp-1 truncate"
             )}
           >
-            <span className="font-medium text-primary/70">
+            <span className="font-medium text-primary">
               {message.replyTo.senderName || "Reply"}
             </span>
             <span className="ml-1.5">
@@ -565,9 +602,10 @@ const MessageItem = memo(({
 
         {/* Inline Edit Mode */}
         {isEditing && !message.isUnsent ? (
-          <div className="w-full min-w-[220px]">
+          <div className="w-[min(30rem,70vw)] max-w-full min-w-0">
             <textarea
               ref={editInputRef}
+              aria-label="Edit message"
               value={editContent}
               onChange={(e) => {
                 setEditContent(e.target.value)
@@ -575,13 +613,13 @@ const MessageItem = memo(({
                 e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSaveEdit() }
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !window.matchMedia("(pointer: coarse)").matches) { e.preventDefault(); handleSaveEdit() }
                 if (e.key === "Escape") handleCancelEdit()
               }}
               disabled={isSaving}
               rows={1}
               className={cn(
-                "w-full resize-none rounded-xl px-3 py-2 text-[14px] leading-relaxed",
+                "w-full resize-none rounded-xl px-3 py-2 text-base leading-relaxed",
                 "bg-background/80 ring-1 ring-primary/50 focus:outline-none focus:ring-primary",
                 "text-foreground placeholder:text-muted-foreground",
                 "max-h-[200px] overflow-y-auto",
@@ -590,20 +628,20 @@ const MessageItem = memo(({
               style={{ lineHeight: "1.5" }}
             />
             {editError && (
-              <p className="mt-1 text-[11px] text-destructive">{editError}</p>
+              <p role="alert" className="mt-1 text-xs">{editError}</p>
             )}
             <div className="mt-1.5 flex items-center justify-end gap-2">
               <button
                 onClick={handleCancelEdit}
                 disabled={isSaving}
-                className="rounded-lg px-3 py-1 text-[12px] font-medium text-muted-foreground hover:bg-accent transition-colors disabled:opacity-50"
+                className="min-h-11 rounded-lg px-3 text-xs font-medium text-foreground/75 hover:bg-secondary disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 onClick={handleSaveEdit}
                 disabled={isSaving || !editContent.trim()}
-                className="rounded-lg bg-primary px-3 py-1 text-[12px] font-semibold text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50"
+                className="min-h-11 rounded-lg bg-primary px-3 text-xs font-semibold text-background hover:bg-primary/90 disabled:opacity-50"
               >
                 {isSaving ? "Saving..." : "Save"}
               </button>
@@ -630,7 +668,7 @@ const MessageItem = memo(({
                   : "rounded-2xl rounded-bl-md bg-secondary/50 ring-1 ring-border/30",
               )}
             >
-              <span className="flex items-center gap-1.5 text-muted-foreground italic text-[13px]">
+              <span className="flex items-center gap-1.5 text-foreground/70 italic text-[13px]">
                 <Undo2 className="h-3 w-3" />
                 This message was unsent
               </span>
@@ -638,11 +676,11 @@ const MessageItem = memo(({
           ) : (
             <div
               className={cn(
-                "w-full break-words text-[14px] leading-relaxed transition-all duration-200",
-                !isCode && "px-4 py-2.5 shadow-sm",
+                "w-full min-w-0 [overflow-wrap:anywhere] text-[14px] leading-relaxed",
+                !isCode && "min-h-11 border px-3 py-2.5 sm:px-4",
                 !isCode && (message.isSent
-                  ? "rounded-2xl rounded-br-md bg-primary text-primary-foreground font-medium"
-                  : "rounded-2xl rounded-bl-md bg-secondary text-foreground ring-1 ring-border/40"),
+                  ? "rounded-xl rounded-br-sm border-primary/25 bg-primary/15 text-foreground"
+                  : "rounded-xl rounded-bl-sm bg-message-received text-message-received-foreground"),
                 !isCode && prevSame && message.isSent && "rounded-tr-md",
                 !isCode && prevSame && !message.isSent && "rounded-tl-md",
                 !isCode && nextSame && message.isSent && "rounded-br-md",
@@ -657,31 +695,31 @@ const MessageItem = memo(({
           )}
         </MessageContextMenu>
 
-        {(!nextSame || isLast || message.status === "unknown" || message.status === "failed") && (
+        {(!nextSame || isLast || message.isEdited || message.status === "sending" || message.status === "unknown" || message.status === "failed") && (
           <div
             className={cn(
-              "mt-1 flex items-center gap-1 text-[10px] text-muted-foreground",
+              "mt-1 flex max-w-full flex-wrap items-center gap-x-1.5 text-[11px] text-foreground/65",
               message.isSent ? "justify-end pr-1" : "pl-1"
             )}
           >
             {message.isEdited && (
-              <span className="italic opacity-70">Edited</span>
+              <span title={message.editedAt ? formatLastSeen(message.editedAt).replace("Last seen ", "Edited ") : undefined}>Edited</span>
             )}
-            <span>{message.timestamp}</span>
+            <time dateTime={message.createdAt}>{message.timestamp}</time>
             {message.deliveryIssue && <span role="status">{message.deliveryIssue}</span>}
             {message.isSent && !message.isUnsent && (
-              <span className={cn(message.status === "read" ? "text-primary" : "text-muted-foreground")}>
+              <span className={cn(message.status === "read" ? "text-primary" : "text-foreground/65")}>
                 {message.status === "unknown" ? (
-                  <CircleHelp role="img" aria-label="Delivery unknown" className="size-3"><title>Delivery unknown</title></CircleHelp>
+                  <CircleHelp role="img" aria-label="Delivery unconfirmed" className="size-3.5"><title>Delivery unconfirmed</title></CircleHelp>
                 ) : message.status === "failed" ? (
-                  <CircleAlert role="img" aria-label="Send failed" className="size-3 text-destructive"><title>Send failed</title></CircleAlert>
+                  <CircleAlert role="img" aria-label="Send failed" className="size-3.5 text-destructive"><title>Send failed</title></CircleAlert>
                 ) : message.status === "read" ? (
-                  <CheckCheck className="h-3 w-3" />
+                  <CheckCheck role="img" aria-label="Read" className="size-3.5"><title>Read</title></CheckCheck>
                 ) : message.status === "sending" ? (
-                  <Clock className="h-3 w-3 animate-pulse" />
-                ) : (
-                  <Check className="h-3 w-3" />
-                )}
+                  <Clock role="img" aria-label="Sending" className="size-3.5"><title>Sending</title></Clock>
+                ) : message.status === "sent" ? (
+                  <Check role="img" aria-label="Sent" className="size-3.5"><title>Sent</title></Check>
+                ) : null}
               </span>
             )}
           </div>

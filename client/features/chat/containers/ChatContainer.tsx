@@ -7,7 +7,6 @@ import { MessageInfoModal } from "../components/message-info-modal"
 import type { MessageInfoTarget } from "../services/messageInfoRequest"
 import { useConversationStore } from "../store/useConversationStore"
 import { INITIAL_HISTORY_INDEX, useMessageStore } from "../store/useMessageStore"
-import { useChatSocket } from "../hooks/useChatSocket"
 import * as messageService from "../services/message.service"
 import { invalidateOfflineSnapshot } from "../services/offlineSnapshot"
 import { emitSocket, getSocket, retryChatRecovery } from "@/lib/socket"
@@ -51,6 +50,7 @@ interface ChatContainerProps {
     onSendMessage: (content: string, replyToId?: string) => Promise<boolean>
     deliveryReady: boolean
     deliveryNotice: string
+    historyReady: boolean
     onTyping?: () => void
     onBack?: () => void
     onDeleteChat?: () => void
@@ -68,6 +68,7 @@ export function ChatContainer({
     onSendMessage,
     deliveryReady,
     deliveryNotice,
+    historyReady,
     onTyping,
     onBack,
     onDeleteChat,
@@ -79,13 +80,18 @@ export function ChatContainer({
     newMessageTrigger = 0,
 }: ChatContainerProps) {
     // ── State ──────────────────────────────────────────────────────────────────
-    const [inputValue, setInputValue] = useState("")
+    const [drafts, setDrafts] = useState<Record<string, string>>({})
     const [infoTarget, setInfoTarget] = useState<(MessageInfoTarget & { opening: number }) | null>(null)
     const infoOwner = useRef<typeof infoTarget>(null)
     const nextOpening = useRef(0)
     const { typingUsers, selectedConversationId, replyingTo, setReplyingTo } = useConversationStore();
     const { fetchOlderMessages, history, isLoading, error, removeMessage, updateMessage } = useMessageStore();
     const pagination = selectedConversationId ? history[selectedConversationId] : undefined;
+    const inputValue = selectedConversationId ? drafts[selectedConversationId] ?? "" : ""
+    const setInputValue = (value: string) => {
+        const id = selectedConversationId
+        if (id) setDrafts(current => ({ ...current, [id]: value }))
+    }
     const ownsInfo = useCallback((target: MessageInfoTarget) => {
         return infoOwner.current === target && useConversationStore.getState().selectedConversationId === target.conversationId &&
             Boolean(useMessageStore.getState().messages[target.conversationId]?.some(row => row._id === target.messageId && !row.isUnsent));
@@ -127,7 +133,8 @@ export function ChatContainer({
         sessionTimeout(captureSession(), () => {
             if (onlyFollowing && !followingTail.current) return
             // Number.MAX_SAFE_INTEGER ensures we hit the absolute bottom of the scroll container
-            virtuosoRef.current?.scrollTo({ top: 9999999, behavior })
+            const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            virtuosoRef.current?.scrollTo({ top: 9999999, behavior: reduced ? "auto" : behavior })
         }, 100)
     }, [])
 
@@ -160,26 +167,34 @@ export function ChatContainer({
     }, [selectedConversationId, fetchOlderMessages]);
 
     const submitting = useRef(false);
+    const [isSubmitting, setIsSubmitting] = useState(false)
     const [sendIssueFor, setSendIssueFor] = useState<string | null>(null)
     const handleSend = useCallback(async () => {
-        if (!inputValue.trim()) return
+        if (!inputValue.trim() || !selectedConversationId || !deliveryReady) return
         if (submitting.current || (replyingTo && !replyMessage)) return
         const scope = captureSession()
+        if (!isCurrentSession(scope)) return
         submitting.current = true
+        setIsSubmitting(true)
         setSendIssueFor(null)
         let accepted = false
         try {
             accepted = await onSendMessage(inputValue.trim(), replyMessage?.id)
         } catch {
             if (process.env.NODE_ENV === "development") console.warn("Message dispatch failed")
-        } finally { submitting.current = false }
-        if (!isCurrentSession(scope) || useConversationStore.getState().selectedConversationId !== selectedConversationId) return
+        } finally {
+            if (isCurrentSession(scope)) {
+                submitting.current = false
+                setIsSubmitting(false)
+            }
+        }
+        if (!isCurrentSession(scope)) return
+        if (accepted) setDrafts(values => values[selectedConversationId] === inputValue ? { ...values, [selectedConversationId]: "" } : values)
+        if (useConversationStore.getState().selectedConversationId !== selectedConversationId) return
         if (!accepted) {
             setSendIssueFor(selectedConversationId)
             return
         }
-
-        setInputValue(value => value === inputValue ? "" : value)
 
         // Clear reply state after sending
         if (replyingTo && useConversationStore.getState().replyingTo === replyingTo) setReplyingTo(null)
@@ -190,30 +205,20 @@ export function ChatContainer({
         scrollToBottom()
 
         if (inputRef.current) {
-            inputRef.current.style.height = "auto"
             inputRef.current.focus()
         }
-    }, [inputValue, replyingTo, replyMessage, onSendMessage, selectedConversationId, setReplyingTo, scrollToBottom])
+    }, [inputValue, replyingTo, replyMessage, onSendMessage, selectedConversationId, setReplyingTo, scrollToBottom, deliveryReady])
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (e.key === "Enter" && !e.shiftKey) {
+        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing &&
+            !window.matchMedia("(pointer: coarse)").matches) {
             e.preventDefault()
             handleSend()
         }
     }
 
     const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-        const el = e.target
-        const prevHeight = el.style.height
-        el.style.height = "auto"
-        const newHeight = `${Math.min(el.scrollHeight, 128)}px`
-        el.style.height = newHeight
-        setInputValue(el.value)
-        
-        // If textarea grew/shrank, scroll to bottom so the input bar doesn't overlap messages
-        if (prevHeight !== newHeight && prevHeight !== "") {
-            scrollToBottom("auto")
-        }
+        setInputValue(e.target.value)
         
         // Trigger typing indicator
         if (onTyping) onTyping()
@@ -241,7 +246,7 @@ export function ChatContainer({
         try {
             if (!isCurrentSession(scope)) return
             await navigator.clipboard.writeText(content)
-        } catch (err) {
+        } catch {
             if (!isCurrentSession(scope)) return
             // Fallback for older browsers
             const textarea = document.createElement("textarea")
@@ -309,7 +314,7 @@ export function ChatContainer({
             isEdited: true,
             editedAt: updated.editedAt,
         })
-    }, [selectedConversationId])
+    }, [selectedConversationId, updateMessage])
 
     const handleMessageInfo = useCallback((messageId: string) => {
         if (!selectedConversationId || !isCurrentSession(captureSession()) ||
@@ -330,6 +335,9 @@ export function ChatContainer({
                 inputRef={inputRef}
                 onSend={handleSend}
                 deliveryReady={deliveryReady}
+                isSubmitting={isSubmitting}
+                historyReady={historyReady && pagination?.stale === false}
+                emptyConfirmed={pagination?.emptyConfirmed === true}
                 deliveryNotice={deliveryNotice}
                 sendIssue={sendIssueFor !== null && sendIssueFor === selectedConversationId
                     ? "Couldn’t send. Your draft is still here. Check the connection and try again." : undefined}

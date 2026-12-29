@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -82,9 +82,23 @@ async function browser(profile) {
                 await until(() => evaluate("Boolean(window.session)"));
             };
             evaluate.close = () => call("Target.closeTarget", { targetId });
-            evaluate.viewport = (width, height) => call("Emulation.setDeviceMetricsOverride", {
-                width, height, deviceScaleFactor: 1, mobile: false,
-            }, sessionId);
+            evaluate.viewport = async (width, height, mobile = false) => {
+                await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile }, sessionId);
+                await call("Emulation.setTouchEmulationEnabled", { enabled: mobile }, sessionId);
+            };
+            evaluate.type = text => call("Input.insertText", { text }, sessionId);
+            evaluate.clipboard = () => call("Browser.grantPermissions", {
+                origin: new URL(url).origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+            });
+            evaluate.file = async (selector, path) => {
+                const { root } = await call("DOM.getDocument", {}, sessionId);
+                const { nodeId } = await call("DOM.querySelector", { nodeId: root.nodeId, selector }, sessionId);
+                await call("DOM.setFileInputFiles", { nodeId, files: [path] }, sessionId);
+            };
+            evaluate.screenshot = async filename => {
+                const { data } = await call("Page.captureScreenshot", { format: "png" }, sessionId);
+                await writeFile(filename, Buffer.from(data, "base64"));
+            };
             evaluate.wheelTail = async () => {
                 const point = await evaluate(`(() => {
                     const rect = document.querySelector('[data-virtuoso-scroller]').getBoundingClientRect();
@@ -92,10 +106,10 @@ async function browser(profile) {
                 })()`);
                 await call("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: 10000 }, sessionId);
             };
-            evaluate.mouse = async (expression, click = false) => {
+            evaluate.mouse = async (expression, click = false, touch = false) => {
                 // Virtualized rows and animated menus can move between being
                 // mounted and receiving input. Wait for a stable hit-tested
-                // target, then dispatch real mouse events to that target.
+                // target, then dispatch mouse or touch input to that target.
                 if (!click) await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 }, sessionId);
                 for (let attempt = 0; attempt < 4; attempt++) {
                     await evaluate(`(() => { (${expression})?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return true; })()`);
@@ -115,6 +129,11 @@ async function browser(profile) {
                         point = { x: candidate.x, y: candidate.y };
                         return true;
                     }, 100, "Mouse target geometry");
+                    if (touch) {
+                        await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: point.x, y: point.y }] }, sessionId);
+                        await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
+                        return;
+                    }
                     await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, sessionId);
                     if (!click) return;
                     if (!await evaluate(`Boolean((${expression})?.contains(document.elementFromPoint(${point.x}, ${point.y})))`)) continue;
@@ -430,7 +449,7 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
 
 test("Chromium keeps a visible message anchored while older history and a live message arrive", {
     timeout: 900000,
-    skip: process.env.CHATSPARK_HISTORY_BROWSER !== "1",
+    skip: process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1",
 }, async t => {
     const { default: next } = await import("next");
     const requireServer = createRequire(new URL("../../server/package.json", import.meta.url));
@@ -464,6 +483,18 @@ test("Chromium keeps a visible message anchored while older history and a live m
     let outboxEnabled = false;
     let outboxKeyCalls = 0;
     let outboxKeySuccesses = 0;
+    let uiFixture = false;
+    let otherHistory = "empty";
+    let releaseOtherHistory;
+    let unread = 2;
+    let profileWrites = 0;
+    let passwordWrites = 0;
+    const viewer = { _id: accountId, name: "Avery Morgan", username: "avery", email: "avery@example.test",
+        bio: "Building thoughtful things for the web.", privacySettings: { showOnlineStatus: true, readReceipts: true },
+        notificationSettings: { notifications: true, emailNotifications: true } };
+    const peer = () => ({ _id: peerId, name: uiFixture ? "Maya Chen" : "History peer", username: uiFixture ? "maya" : "peer" });
+    const otherPeer = () => ({ _id: "345678901234567890123457", name: uiFixture ? "Jordan Lee" : "Other peer",
+        username: uiFixture ? "jordan" : "other", lastSeen: uiFixture ? createdAt : undefined });
     const outboxDeliveries = [];
     const pendingInfo = new Map();
     const server = createServer((req, res) => {
@@ -471,19 +502,56 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const pathname = url.pathname.replace(/\/$/, "");
         const send = data => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(data)); };
         if (pathname === "/api/auth/identity") return send(identity);
-        if (pathname === "/api/gateway/users/profile") return send({ _id: accountId, name: "Viewer" });
+        if (pathname === "/api/gateway/users/profile" && uiFixture && req.method === "PATCH") {
+            const chunks = [];
+            req.on("data", chunk => chunks.push(chunk));
+            req.on("end", () => {
+                const { name, bio } = JSON.parse(Buffer.concat(chunks).toString());
+                Object.assign(viewer, { name, bio });
+                profileWrites++;
+                send({ user: viewer });
+            });
+            return;
+        }
+        if (pathname === "/api/gateway/users/profile") return send(uiFixture ? viewer : { _id: accountId, name: "Viewer" });
+        if (pathname === "/api/gateway/users/upload-profile" && uiFixture) {
+            req.resume();
+            req.on("end", () => {
+                viewer.avatar = "/favicon-32x32.png";
+                send({ data: { avatar: viewer.avatar } });
+            });
+            return;
+        }
+        if (pathname === "/api/gateway/users/profile-pic" && uiFixture) {
+            delete viewer.avatar;
+            return send({ success: true });
+        }
+        if (pathname === "/api/gateway/users/change-password" && uiFixture) {
+            passwordWrites++;
+            return send({ ok: true });
+        }
+        if (pathname === "/api/gateway/users/privacy" && uiFixture) {
+            viewer.privacySettings.showOnlineStatus = false;
+            return send({ settings: viewer.privacySettings });
+        }
         if (pathname === "/api/gateway/users/blocked") return send([]);
+        if (uiFixture && pathname === "/api/gateway/conversations/" + conversationId + "/read") {
+            unread = 0;
+            return send({ ok: true });
+        }
         if (pathname === "/api/gateway/conversations/" + conversationId) return send({ data: {
-            conversationId, user: { _id: peerId, name: "History peer", username: "peer" }, canSend: true,
+            conversationId, user: peer(), canSend: true,
         } });
         if (pathname === "/api/gateway/conversations/" + otherConversationId) return send({ data: {
-            conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" }, canSend: true,
+            conversationId: otherConversationId, user: otherPeer(), canSend: true,
         } });
         if (pathname === "/api/gateway/conversations") return send({ data: [{
-            conversationId, user: { _id: peerId, name: "History peer", username: "peer" }, lastMessage: "opening",
-        }, { conversationId: otherConversationId, user: { _id: "345678901234567890123457", name: "Other peer", username: "other" } }]
+            conversationId, user: peer(), lastMessage: uiFixture ? "Thanks! The preview looks good on my phone." : "opening",
+            lastMessageAt: uiFixture ? createdAt : undefined, unreadCount: uiFixture ? unread : undefined,
+        }, { conversationId: otherConversationId, user: otherPeer() }]
             .filter(row => !snapshotAccessRevoked || row.conversationId !== conversationId) });
         if (pathname === "/api/gateway/auth/socket-ticket") return send({ ticket: "fixture-only" });
+        if (pathname === "/api/gateway/health") return send({ reachable: true });
         if (pathname === "/api/gateway/auth/outbox-key") {
             outboxKeyCalls++;
             if (!outboxEnabled) { res.statusCode = 503; return send({ code: "OUTBOX_UNCONFIGURED" }); }
@@ -508,6 +576,18 @@ test("Chromium keeps a visible message anchored while older history and a live m
             return;
         }
         if (pathname === "/api/gateway/messages/" + otherConversationId) {
+            if (uiFixture) {
+                const empty = () => send({ messages: [], hasMore: false, nextCursor: null });
+                if (otherHistory === "hold") {
+                    releaseOtherHistory = empty;
+                    return;
+                }
+                if (otherHistory === "error") {
+                    res.statusCode = 500;
+                    return send({ message: "Couldn’t load history. Try again." });
+                }
+                return empty();
+            }
             return send({ messages: [{ ...row(200), conversationId: otherConversationId, content: "Other conversation" }], hasMore: false, nextCursor: null });
         }
         if (pathname === "/api/gateway/messages/" + conversationId) {
@@ -523,6 +603,15 @@ test("Chromium keeps a visible message anchored while older history and a live m
             }
             newestReads++;
             const messages = rows(51, 100);
+            if (uiFixture) {
+                messages[44] = { ...messages[44], senderId: accountId, content: "Can you share the settings for the workspace preview?" };
+                messages[45] = { ...messages[45], content: "Sure. I moved the defaults into one place so we can change them together." };
+                messages[46] = { ...messages[46], senderId: accountId, content: "Nice, that should make the next review easier." };
+                messages[47] = { ...messages[47], content: "Here’s the configuration we talked about." };
+                messages[48] = { ...messages[48], content: "```typescript\nconst workspace = { name: 'ChatSpark', ready: true };\nconst longValue = '" + "wide code ".repeat(20) + "';\n```" };
+                messages[49] = { ...messages[49], senderId: accountId, status: "read", isEdited: true,
+                    replyTo: { _id: messages[47]._id, content: messages[47].content }, content: "Thanks! The preview looks good on my phone." };
+            }
             if (snapshotWithdrawn) messages[49] = { ...messages[49], isUnsent: true, content: "" };
             if (historyConfirmation) { messages.shift(); messages.push(historyConfirmation); }
             const respond = () => send({ messages, hasMore: true, nextCursor: { createdAt, id: messages[0]._id } });
@@ -574,6 +663,175 @@ test("Chromium keeps a visible message anchored while older history and a live m
     `;
     const historyRuns = Number(process.env.CHATSPARK_HISTORY_RUNS ?? 5);
     assert.ok(Number.isInteger(historyRuns) && historyRuns >= 1 && historyRuns <= 5);
+    if (process.env.CHATSPARK_UI_BROWSER === "1") await t.test("Settings and chat redesign across six widths", async subtest => {
+        uiFixture = true;
+        subtest.after(() => { uiFixture = false; });
+        newestReads = 0;
+        const url = "http://127.0.0.1:" + server.address().port;
+        const cookie = { name: "__Host-chatspark-session", value: "fixture-only" };
+        const directory = process.env.CHATSPARK_UI_SCREENSHOTS;
+        if (directory) await mkdir(directory, { recursive: true });
+        const screenshot = async (page, name) => {
+            if (!directory) return;
+            await page("document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))");
+            await page.screenshot(join(directory, name + ".png"));
+        };
+        const byText = (text, selector = "button") => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(el => el.getClientRects().length && el.innerText.trim() === ${JSON.stringify(text)})`;
+        const settings = await chrome.tab(url + "/profile", { init, cookie, ready: "Boolean(document.querySelector('#name'))" });
+        subtest.after(() => settings.close());
+        const save = byText("Save changes");
+        assert.equal(await settings(`${save}.disabled`), true);
+        assert.equal(await settings("document.querySelector('#email').readOnly"), true);
+        await settings.viewport(1440, 900);
+        await screenshot(settings, "settings-desktop");
+        await settings.viewport(390, 844, true);
+        await screenshot(settings, "settings-mobile");
+        const widths = [320, 375, 390, 768, 1024, 1440];
+        for (const width of widths) {
+            await settings.viewport(width, 820, width < 768);
+            assert.equal(await settings("innerWidth"), width);
+            assert.equal(await settings("document.documentElement.scrollWidth <= innerWidth"), true, `Settings at ${width}px`);
+        }
+        await settings.viewport(375, 700, true);
+        await settings.file('input[type="file"]', resolve("README.md"));
+        await until(() => settings("document.body.innerText.includes('Choose a JPG, PNG, WebP, or GIF image.')"));
+        await settings.file('input[type="file"]', resolve("app/favicon-32x32.png"));
+        await until(() => settings("document.body.innerText.includes('Change photo')"));
+        await settings.mouse(byText("Remove"), true);
+        await until(() => settings("document.body.innerText.includes('Upload photo')"));
+        await settings.mouse("document.querySelector('#name')", true);
+        await settings.type(" Q");
+        await until(() => settings(`!${save}.disabled`));
+        await settings.mouse(byText("Notifications"), true);
+        assert.equal(await settings("document.querySelector('#profile').hidden"), true);
+        assert.equal(await settings("document.querySelector('#notifications [role=switch]').getAttribute('aria-checked')"), "true");
+        await settings.mouse(byText("Privacy"), true);
+        await settings.mouse("document.querySelector('[aria-label=\"Show online status\"]')", true);
+        await until(() => settings("document.querySelector('[aria-label=\"Show online status\"]').getAttribute('aria-checked') === 'false'"));
+        await settings.mouse(byText("Profile", "nav button"), true);
+        assert.match(await settings("document.querySelector('#name').value"), / Q/);
+        assert.equal(await settings("window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"), false);
+        await settings("window.confirm = () => false; true");
+        await settings.mouse(byText("Back to chat", "a"), true);
+        assert.equal(await settings("location.pathname"), "/profile");
+        await settings.mouse(save, true);
+        await until(() => settings("document.body.innerText.includes('Changes saved.')"));
+        assert.equal(profileWrites, 1);
+        assert.equal(await settings(`${save}.disabled`), true);
+        await settings.mouse(byText("Security"), true);
+        for (const [id, value] of [["current", "fixture-current"], ["new", "fixture-updated"], ["confirm", "fixture-mismatch"]]) {
+            await settings.mouse(`document.querySelector('#password-${id}')`, true);
+            await settings.type(value);
+        }
+        await settings.mouse(byText("Update password"), true);
+        assert.equal(await settings("document.activeElement.id"), "password-confirm");
+        assert.equal(passwordWrites, 0);
+        await settings("document.querySelector('#password-confirm').select(); true");
+        await settings.type("fixture-updated");
+        await settings.mouse(byText("Update password"), true);
+        await until(() => settings("document.body.innerText.includes('Password updated.')"));
+        assert.equal(passwordWrites, 1);
+
+        viewer.privacySettings.showOnlineStatus = true;
+        const page = await chrome.tab(url + "/chat", { init, cookie, ready: "Boolean(document.querySelector('[data-conversation]'))" });
+        subtest.after(() => page.close());
+        const peer = `document.querySelector('[data-conversation="${conversationId}"]')`;
+        const other = `document.querySelector('[data-conversation="${otherConversationId}"]')`;
+        const back = "document.querySelector('[aria-label=\"Back to conversations\"]')";
+        const draft = "document.querySelector('textarea[aria-label=Message]')";
+        const welcome = "document.body.innerText.includes('There are no messages in this conversation yet.')";
+        await page.viewport(390, 844, true);
+        await screenshot(page, "chat-list-mobile");
+        assert.equal(await page("getComputedStyle(document.querySelector('main')).visibility"), "hidden");
+        await page.mouse("document.querySelector('[aria-label=\"Search conversations\"]')", true);
+        await page.type("Maya Chen");
+        await until(() => page(`Boolean(${peer}) && !(${other})`));
+        await page.mouse("document.querySelector('[aria-label=\"Clear conversation search\"]')", true);
+        await page.mouse(peer, true);
+        await until(() => page("Boolean(document.querySelector('[aria-label=\"Copy code\"]'))"));
+        await until(() => page("document.querySelector('[aria-label=Read]') !== null"));
+        const lastAction = `document.querySelector('[data-message-id="${row(100)._id}"] [aria-label="Message actions"]')`;
+        const actionVisible = `(() => {
+            const rect = (${lastAction})?.getBoundingClientRect();
+            return !!rect && rect.top > 64 && rect.bottom < innerHeight - 60;
+        })()`;
+        await until(() => page(actionVisible), 150, "Newest message painted in mobile viewport");
+        await page.clipboard();
+        await page.mouse("document.querySelector('[aria-label=\"Copy code\"]')", true, true);
+        assert.match(await page("navigator.clipboard.readText()"), /const workspace/);
+        await until(() => page(`(() => {
+            const code = document.querySelector('[aria-label="typescript code"]');
+            return [code, code?.querySelector("pre")].some(el =>
+                el && el.scrollWidth > el.clientWidth && getComputedStyle(el).overflowX === "auto");
+        })()`), 40, "Wide code scrolls within its panel");
+        await page.wheelTail();
+        await screenshot(page, "chat-mobile");
+        await page.viewport(1440, 900);
+        await screenshot(page, "chat-desktop");
+        for (const width of widths) {
+            await page.viewport(width, 820, width < 768);
+            assert.equal(await page("innerWidth"), width);
+            assert.equal(await page("document.documentElement.scrollWidth <= innerWidth"), true, `Chat at ${width}px`);
+            assert.equal(await page("document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth"), true);
+        }
+        await page.viewport(390, 844, true);
+        await until(async () => {
+            if (await page(actionVisible)) return true;
+            await page.wheelTail();
+            return false;
+        }, 75, "Newest mobile message remains reachable after resize");
+        await page.mouse(lastAction, true, true);
+        await until(() => page("!!document.querySelector('[role=menuitem]')"), 40, "Touch opens message actions");
+        await page.mouse(byText("Reply", "[role=menuitem]"), true, true);
+        await until(() => page("Boolean(document.querySelector('[aria-label=\"Cancel reply\"]'))"), 100, "Touch action opens reply composer");
+        await page.mouse("document.querySelector('[aria-label=\"Cancel reply\"]')", true);
+        await page.mouse(draft, true);
+        await page.type("Retained mobile draft");
+        await page.viewport(667, 340, true);
+        assert.equal(await page(`${draft}.getBoundingClientRect().bottom <= visualViewport.height`), true);
+        await page.mouse(back, true);
+        await until(() => page(`getComputedStyle(${peer}).visibility === "visible"`));
+        await until(() => page(`document.activeElement === ${peer}`), 30, "Mobile back restores focus to selected row");
+        otherHistory = "hold";
+        await page.mouse(other, true);
+        await until(() => typeof releaseOtherHistory === "function");
+        assert.equal(await page(welcome), false);
+        assert.equal(await page("document.body.innerText.includes('Loading conversation history')"), true);
+        otherHistory = "empty";
+        releaseOtherHistory();
+        await until(() => page(welcome));
+        assert.equal(await page(`${draft}.value`), "");
+        assert.equal(await page("document.body.innerText.includes('Last seen ') && !document.body.innerText.includes('T09:15:30')"), true);
+        await page.viewport(390, 844, true);
+        await screenshot(page, "empty-mobile");
+        await page.viewport(1440, 900);
+        await screenshot(page, "empty-desktop");
+        await page.viewport(390, 844, true);
+        otherHistory = "hold";
+        releaseOtherHistory = undefined;
+        const previousSocket = socket;
+        socket.conn.close();
+        await until(() => page("Boolean(document.querySelector('[data-chat-recovery]'))"), 100, "Reconnect masks the previous empty history");
+        assert.equal(await page(welcome), false);
+        await until(() => typeof releaseOtherHistory === "function", 150, "Reconnect requests fresh empty history");
+        otherHistory = "empty";
+        releaseOtherHistory();
+        await until(() => socket && socket !== previousSocket, 150, "Replacement socket connects");
+        await until(() => page(welcome), 150, "Starter prompts return after reconnect authorization");
+        await page.mouse(byText("Say hello"), true);
+        assert.match(await page(`${draft}.value`), /^Hey Jordan Lee/);
+        await page("history.back(); true");
+        await until(() => page(`getComputedStyle(${peer}).visibility === "visible"`));
+        await page.mouse(peer, true);
+        await until(() => page(`${draft}?.value === "Retained mobile draft"`));
+        await page.mouse(back, true);
+        await until(() => page(`getComputedStyle(${other}).visibility === "visible"`));
+        otherHistory = "error";
+        await page.mouse(other, true);
+        await until(() => page("document.body.innerText.includes('Retry loading history')"));
+        assert.equal(await page(welcome), false);
+    });
+    if (process.env.CHATSPARK_HISTORY_BROWSER !== "1") return;
     for (let run = 1; run <= historyRuns; run++) await t.test(`history prepend ${run}/${historyRuns}`, async subtest => {
         socket = undefined;
         releaseOlder = undefined;
@@ -676,9 +934,9 @@ test("Chromium keeps a visible message anchored while older history and a live m
             150, "Withdrawal from original row and loaded reply");
         const target = { ...row(102), content: "withdrawn browser fixture" };
         socket.emit("receive_message", target);
-        await until(() => page('document.querySelector("aside").innerText.includes("withdrawn browser fixture")'));
+        await until(() => page('document.querySelector("aside").textContent.includes("withdrawn browser fixture")'), 100, "Hidden mobile list retains its current summary");
         socket.emit("message_unsent", { conversationId, messageId: target._id });
-        await until(() => page('!document.body.innerText.includes("withdrawn browser fixture")'));
+        await until(() => page('!document.body.innerText.includes("withdrawn browser fixture") && !document.querySelector("aside").textContent.includes("withdrawn browser fixture")'));
         const quoted = { ...row(103), replyTo: { _id: target._id, content: target.content, isUnsent: false } };
         socket.emit("receive_message", quoted);
         await until(() => page('scroller.innerText.includes("history message 103")'));
@@ -726,7 +984,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         socket.emit("message_failed", { tempId: sent.tempId });
         await until(() => page(`Boolean(document.querySelector('[data-message-id="${historyConfirmation._id}"]'))`),
             150, "Canonical history confirms the ambiguous submission");
-        assert.equal(await page('document.querySelectorAll("[aria-label=\\"Delivery unknown\\"]").length'), 0);
+        assert.equal(await page('document.querySelectorAll("[aria-label=\\"Delivery unconfirmed\\"]").length'), 0);
         historyConfirmation = undefined;
 
         await setDraft("index unavailable fixture");
@@ -750,7 +1008,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await select("@other");
         await until(() => page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("Other conversation")'), 150, "Other conversation selected");
         assert.equal(await page('document.querySelector("main").innerText.includes("Replying")'), false);
-        assert.equal(await page(`document.querySelector(${JSON.stringify(draft)}).value`), "ordinary text draft");
+        assert.equal(await page(`document.querySelector(${JSON.stringify(draft)}).value`), "");
         socket.emit("message_unsent", { conversationId, messageId: replyTarget._id });
         await until(() => page('!document.querySelector("aside").innerText.includes("retained composer fixture")'), 150, "Nonselected withdrawal invalidates preview");
         const previousReads = newestReads;

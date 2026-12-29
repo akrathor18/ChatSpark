@@ -32,6 +32,7 @@ export const INITIAL_HISTORY_INDEX = 100_000;
 type HistoryState = {
     nextCursor: messageService.MessageCursor | null;
     hasMore: boolean;
+    emptyConfirmed?: boolean;
     loading: "initial" | "older" | null;
     olderError: string | null;
     firstItemIndex: number;
@@ -198,6 +199,7 @@ export const useMessageStore = create<MessageState>((set, get) => {
                     history: { ...state.history, [id]: {
                         nextCursor: page.nextCursor,
                         hasMore: page.hasMore,
+                        emptyConfirmed: older ? false : page.messages.length === 0 && !page.hasMore,
                         olderError: null,
                         loading: null,
                         stale: false,

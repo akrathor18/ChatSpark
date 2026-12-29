@@ -2,7 +2,6 @@
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
 import { useState, useEffect, useCallback } from "react"
-import { cn } from "@/lib/utils"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import {
@@ -37,9 +36,8 @@ export function NewChatModal({
 
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
-  const [filteredUsers, setFilteredUsers] = useState<SearchableUser[]>([])
   const { searchedUsers, searchUsers, isSearching } = useUserStore()
-  const { setSelectedConversationId, createConversation } = useConversationStore()
+  const createConversation = useConversationStore(state => state.createConversation)
 
   const handleOpenChange = useCallback((isOpen: boolean) => {
 
@@ -55,7 +53,6 @@ export function NewChatModal({
       )
 
       setSearchQuery("")
-      setFilteredUsers([])
     }
 
   }, [])
@@ -84,7 +81,7 @@ export function NewChatModal({
 
     return () => cancel()
 
-  }, [searchQuery])
+  }, [searchQuery, searchUsers])
 
   const handleSelectUser = useCallback(
     async (user: SearchableUser) => {
@@ -97,7 +94,6 @@ export function NewChatModal({
 
       try {
         if (existingConvId) {
-          setSelectedConversationId(existingConvId);
           onSelectUser(user, existingConvId);
         } else {
 
@@ -114,14 +110,13 @@ export function NewChatModal({
           if (!newConvId) {
             throw new Error("Conversation ID not found");
           }
-          setSelectedConversationId(newConvId);
           onSelectUser(user, newConvId);
         }
       } catch (err) {
         console.error("Failed to create/select conversation", err);
       }
     },
-    [existingConversationMap, onSelectUser, createConversation, setSelectedConversationId, handleOpenChange]
+    [existingConversationMap, onSelectUser, createConversation, handleOpenChange]
   );
 
 
@@ -133,7 +128,7 @@ export function NewChatModal({
             <Button
               size="icon"
               variant="ghost"
-              className="h-8 w-8 rounded-lg text-muted-foreground transition-all duration-200 bg-secondary hover:text-foreground"
+              className="size-11 rounded-lg border border-primary/25 bg-primary/10 text-primary hover:bg-primary/20"
             >
               <Plus className="h-4.5 w-4.5" />
               <span className="sr-only">New chat</span>
@@ -142,7 +137,7 @@ export function NewChatModal({
         }
       />
       <DialogContent
-        className="gap-0 overflow-hidden p-0 flex flex-col max-h-[calc(100dvh-4rem)] w-[calc(100%-2rem)] sm:mx-auto sm:max-w-md"
+        className="flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col gap-0 overflow-hidden p-0 motion-reduce:animate-none sm:max-w-md [&_[data-slot=dialog-close]]:size-11"
       >
         {/* Header — fixed, never scrolls */}
         <DialogHeader className="border-b border-border px-4 py-3 sm:px-5 sm:py-4 shrink-0">
@@ -154,8 +149,7 @@ export function NewChatModal({
               <DialogTitle className="text-sm sm:text-base font-semibold tracking-tight">
                 New Conversation
               </DialogTitle>
-              {/* FIX 5: Hide subtitle on very small screens to save vertical space */}
-              <p className="hidden sm:block text-[11px] text-muted-foreground">
+              <p className="hidden text-xs text-foreground/70 sm:block">
                 Search by name or email address
               </p>
             </div>
@@ -175,13 +169,9 @@ export function NewChatModal({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Enter email or name..."
-              autoFocus
-              className="flex-1 min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+              aria-label="Search for people"
+              className="min-h-8 min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-foreground/65 focus:outline-none"
             />
-            {/* FIX 6: Hide Esc kbd hint on mobile — irrelevant for touch */}
-            <kbd className="hidden sm:inline-block rounded-md bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-              Esc
-            </kbd>
           </div>
         </div>
 
@@ -255,12 +245,6 @@ export function NewChatModal({
                       <p className="truncate text-xs text-muted-foreground">
                         {user.name}
                       </p>
-                    </div>
-                    {/* FIX 8: Always show action icon on touch, hover-only on desktop */}
-                    <div className="shrink-0 opacity-0 transition-opacity duration-200 group-hover:opacity-100 sm:opacity-0">
-                      <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                        <Plus className="h-3.5 w-3.5" />
-                      </div>
                     </div>
                   </button>
                 )

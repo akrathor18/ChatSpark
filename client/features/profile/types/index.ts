@@ -23,3 +23,5 @@ export interface SettingsState {
   readReceipts: boolean
   twoFactorAuth: boolean
 }
+
+export type SavedPreferences = Pick<SettingsState, "notifications" | "emailNotifications" | "showOnlineStatus" | "readReceipts">

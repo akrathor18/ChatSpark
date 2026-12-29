@@ -2,18 +2,12 @@ import { formatMessageTime } from "./formatMessageTime";
 
 export const mapMessages = (messages: any, conversationId: any, currentUserId: string) => {
   const idStr = conversationId?.toString();
-  if (!idStr || !messages) {
-    console.warn("mapMessages: missing idStr or messages record", { idStr, messagesExist: !!messages });
-    return [];
-  }
+  if (!idStr || !messages) return [];
 
   // Robust lookup: conversationId in the messages record
   const rawData = messages[idStr];
   
-  if (!rawData) {
-    console.warn(`mapMessages: No messages found in record for key: "${idStr}". Available keys:`, Object.keys(messages));
-    return [];
-  }
+  if (!rawData) return [];
   // 🔥 Robustly extract the array from the rawData (could be raw array or envelope)
   const raw = Array.isArray(rawData) ? rawData : (Array.isArray(rawData?.data) ? rawData.data : []);
 
@@ -49,7 +43,7 @@ export const mapMessages = (messages: any, conversationId: any, currentUserId: s
       timestamp: formatMessageTime(createdAt),
       createdAt,
       isSent: senderId === currentId,
-      status: msg.status ?? "sent",
+      status: msg.status ?? (msg._id ? "sent" : "unknown"),
       deliveryIssue: msg._id ? undefined : msg.deliveryIssue,
       isUnsent: msg.isUnsent || false,
       isEdited: msg.isEdited || false,

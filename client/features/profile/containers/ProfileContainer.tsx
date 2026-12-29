@@ -1,389 +1,196 @@
 "use client"
 
-import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
-
-import { getApiErrorMessage, isApiError } from "@/api/api-error"
-
-import { useState, useRef, useEffect, useCallback } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useForm } from "react-hook-form"
-import { User as UserIcon, Bell, Shield, Lock, Palette } from "lucide-react"
-
+import { User, Bell, Shield, Lock } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { captureSession, isCurrentSession } from "@/lib/session"
+import { useAuthStore } from "@/store/useAuthStore"
 import { useUsernameAvailability } from "../hooks/useUsernameAvailability"
 import { useProfile } from "../hooks/useProfile"
 import { ProfileHeader } from "../components/ProfileHeader"
-import { Sidebar, MobileSidebar } from "../components/Sidebar"
+import { Sidebar } from "../components/Sidebar"
 import { AvatarUpload } from "../components/AvatarUpload"
 import { ProfileForm } from "../components/ProfileForm"
 import { SettingsSection } from "../components/SettingsSection"
 import { NotificationSettings } from "../components/NotificationSettings"
-import { AppearanceSettings } from "../components/AppearanceSettings"
 import { PrivacySettings } from "../components/PrivacySettings"
 import { SecuritySettings } from "../components/SecuritySettings"
-import { NavItem, ProfileFormData, SettingsState } from "../types"
+import { ProfileFormData, SavedPreferences } from "../types"
 
-import { useAuthStore } from "@/store/useAuthStore"
-const navItems: NavItem[] = [
-  { id: "profile", label: "Profile", icon: UserIcon },
-  { id: "notifications", label: "Notifications", icon: Bell },
-  { id: "privacy", label: "Privacy", icon: Shield },
-  { id: "security", label: "Security", icon: Lock },
-]
+const categories = [
+  { id: "profile", label: "Profile", icon: User, description: "Manage how you appear to other people on ChatSpark." },
+  { id: "notifications", label: "Notifications", icon: Bell, description: "Choose when ChatSpark can alert you." },
+  { id: "privacy", label: "Privacy", icon: Shield, description: "Control your visibility and who can contact you." },
+  { id: "security", label: "Security", icon: Lock, description: "Manage your password and account access." },
+] as const
 
 export function ProfileContainer() {
-  const { logout } = useAuthStore()
-  const [activeSection, setActiveSection] = useState("profile")
+  const { user, error, isLoading, getProfile } = useProfile()
+  useEffect(() => {
+    if (!user) void getProfile()
+  }, [user, getProfile])
+
+  if (user) return <SettingsWorkspace key={user._id} />
+  return (
+    <div className="min-h-dvh">
+      <ProfileHeader onBack={() => true} />
+      <main className="mx-auto max-w-4xl px-4 py-10">
+        <h1 className="text-3xl font-semibold tracking-tight">Settings</h1>
+        {error && !isLoading ? (
+          <div role="alert" className="mt-6 rounded-xl border bg-card p-5">
+            <p>Couldn’t load your settings.</p>
+            <Button className="mt-3 min-h-11" variant="outline" onClick={() => void getProfile()}>Try again</Button>
+          </div>
+        ) : <div role="status" className="mt-6 h-44 rounded-xl border bg-card motion-safe:animate-pulse"><span className="sr-only">Loading settings</span></div>}
+      </main>
+    </div>
+  )
+}
+
+function SettingsWorkspace() {
+  const profile = useProfile()
+  const { user } = profile
+  const [active, setActive] = useState<(typeof categories)[number]["id"]>("profile")
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>()
+  const [preferenceError, setPreferenceError] = useState("")
+  const [accountError, setAccountError] = useState("")
+  const [passwordDirty, setPasswordDirty] = useState(false)
+  const busy = useRef(false)
+  const leaving = useRef(false)
   const [isSaving, setIsSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const contentRef = useRef<HTMLDivElement>(null)
-
-  const {
-    user,
-    isLoading,
-    getProfile,
-    updateUsername,
-    updateProfile,
-    uploadProfilePic,
-    removeProfilePic,
-    updateNotificationSettings,
-    updatePrivacySettings,
-    changePassword,
-    deleteAccount,
-    isUploadingAvatar,
-  } = useProfile()
-
-  // Form setup
-  const {
-    register,
-    handleSubmit,
-    watch,
-    reset,
-    formState: { errors },
-  } = useForm<ProfileFormData>({
-    defaultValues: {
-      name: user?.name || "",
-      username: user?.username || "",
-      email: user?.email || "",
-      bio: user?.bio || "",
-    },
+  const form = useForm<ProfileFormData>({
+    defaultValues: { name: user.name, username: user.username, email: user.email, bio: user.bio ?? "" },
     mode: "onChange",
   })
-
-  const watchedUsername = watch("username")
-
-  const { isCheckingUsername, usernameAvailable, usernameMessage } =
-    useUsernameAvailability(watchedUsername, !!user && watchedUsername !== user.username)
-
-  // Settings state
-  const [settings, setSettings] = useState<SettingsState>({
-    notifications: true,
-    emailNotifications: true,
-    darkMode: true,
-    soundEnabled: true,
-    notificationVolume: [70],
-    showOnlineStatus: true,
-    readReceipts: true,
-    twoFactorAuth: false,
-  })
-
-  // Sync state with user data
-  useEffect(() => {
-    if (user && !isSaving) {
-      reset({
-        name: user.name,
-        username: user.username,
-        email: user.email,
-        bio: user.bio || "",
-      })
-
-      if (user.notificationSettings || user.privacySettings) {
-        setSettings(prev => ({
-          ...prev,
-          notifications: user.notificationSettings?.notifications ?? prev.notifications,
-          emailNotifications: user.notificationSettings?.emailNotifications ?? prev.emailNotifications,
-          showOnlineStatus: user.privacySettings?.showOnlineStatus ?? prev.showOnlineStatus,
-          readReceipts: user.privacySettings?.readReceipts ?? prev.readReceipts,
-        }))
-      }
-    } else if (!user) {
-      getProfile()
-    }
-  }, [user, reset, getProfile, isSaving])
-
-  // --- Avatar upload state ---
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const [avatarPreview, setAvatarPreview] = useState<string | null>(null)
-  const [avatarError, setAvatarError] = useState<string | null>(null)
-  const [isDraggingAvatar, setIsDraggingAvatar] = useState(false)
+  const { isDirty, errors } = form.formState
+  const username = form.watch("username")
+  const availability = useUsernameAvailability(username, username !== user.username)
+  const dirty = isDirty || passwordDirty
+  const confirmExit = () => !busy.current && (!dirty || window.confirm("Leave Settings and discard your unsaved changes?"))
 
   useEffect(() => {
-    if (user?.avatar && !avatarPreview) {
-      setAvatarPreview(user.avatar)
+    if (!dirty && !isSaving) return
+    const prevent = (event: BeforeUnloadEvent) => {
+      if (leaving.current) return
+      event.preventDefault()
+      event.returnValue = ""
     }
-  }, [user?.avatar, avatarPreview])
+    window.addEventListener("beforeunload", prevent)
+    return () => window.removeEventListener("beforeunload", prevent)
+  }, [dirty, isSaving])
 
-  const MAX_FILE_SIZE = 5 * 1024 * 1024
-  const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"]
-
-  const validateFile = (file: File): string | null => {
-    if (!ALLOWED_TYPES.includes(file.type)) return "Please upload a JPG, PNG, WebP, or GIF image"
-    if (file.size > MAX_FILE_SIZE) return "Image must be less than 5MB"
-    return null
-  }
-
-  const handleAvatarFileSelect = useCallback(async (file: File) => {
-    const error = validateFile(file)
-    if (error) {
-      setAvatarError(error)
+  const save = form.handleSubmit(async data => {
+    const scope = captureSession()
+    if (busy.current || !isDirty || !isCurrentSession(scope)) return
+    if (data.username !== user.username && availability.usernameAvailable !== true) {
+      form.setFocus("username")
+      setFeedback({ text: "Choose an available username before saving.", error: true })
       return
     }
-    setAvatarError(null)
-
-    const reader = new FileReader()
-    reader.onload = (e) => setAvatarPreview(e.target?.result as string)
-    reader.readAsDataURL(file)
-
-    const scope = captureSession()
-    const success = await uploadProfilePic(file)
-    if (!isCurrentSession(scope)) return
-    if (!success) {
-      setAvatarError("Failed to upload. Please try again.")
-    }
-  }, [uploadProfilePic])
-
-  const removeAvatar = async () => {
-    const scope = captureSession()
-    const success = await removeProfilePic()
-    if (!isCurrentSession(scope)) return
-    if (success) {
-      setAvatarPreview(null)
-      setAvatarError(null)
-      if (fileInputRef.current) fileInputRef.current.value = ""
-    } else {
-      setAvatarError("Failed to remove profile picture. Please try again.")
-    }
-  }
-
-  const onUpdateNotificationSettings = async (newSettings: Partial<SettingsState>) => {
-    const updated = { ...settings, ...newSettings }
-    setSettings(updated)
-    await updateNotificationSettings({
-      notifications: updated.notifications,
-      emailNotifications: updated.emailNotifications,
-    })
-  }
-
-  const onUpdatePrivacySettings = async (newSettings: Partial<SettingsState>) => {
-    const updated = { ...settings, ...newSettings }
-    setSettings(updated)
-    await updatePrivacySettings({
-      showOnlineStatus: updated.showOnlineStatus,
-      readReceipts: updated.readReceipts,
-    })
-  }
-
-  // Scrolling logic
-  const sectionRefs = {
-    profile: useRef<HTMLDivElement>(null),
-    notifications: useRef<HTMLDivElement>(null),
-    privacy: useRef<HTMLDivElement>(null),
-    security: useRef<HTMLDivElement>(null),
-  }
-
-  const scrollToSection = (sectionId: string) => {
-    setActiveSection(sectionId)
-    setMobileNavOpen(false)
-    const ref = sectionRefs[sectionId as keyof typeof sectionRefs]
-    if (ref.current && contentRef.current) {
-      const offset = ref.current.offsetTop - 24
-      contentRef.current.scrollTo({ top: offset, behavior: "smooth" })
-    }
-  }
-
-  useEffect(() => {
-    const content = contentRef.current
-    if (!content) return
-
-    const handleScroll = () => {
-      const scrollTop = content.scrollTop + 100
-      for (const [id, ref] of Object.entries(sectionRefs)) {
-        if (ref.current) {
-          const offsetTop = ref.current.offsetTop
-          const offsetBottom = offsetTop + ref.current.offsetHeight
-          if (scrollTop >= offsetTop && scrollTop < offsetBottom) {
-            setActiveSection(id)
-            break
-          }
-        }
-      }
-    }
-
-    content.addEventListener("scroll", handleScroll, { passive: true })
-    return () => content.removeEventListener("scroll", handleScroll)
-  }, [])
-
-  const onSave = async () => {
-    // Manually trigger react-hook-form submit
-    handleSubmit(onSubmit)()
-  }
-
-  const onSubmit = async (data: ProfileFormData) => {
-    const scope = captureSession()
-    if (!isCurrentSession(scope)) return
+    busy.current = true
     setIsSaving(true)
-    setErrorMsg(null)
-    let apiFailureMessage = "Failed to update profile"
+    setFeedback(undefined)
+    let failure = "Couldn’t save your profile. Try again."
     try {
-      // 1. Update Name and Bio
-      await updateProfile({
-        name: data.name,
-        bio: data.bio || "",
-      })
-
-      if (!isCurrentSession(scope)) return
-      // 2. Update Username if changed
-      const cleanNewUsername = data.username.trim().toLowerCase()
-      const cleanOldUsername = user?.username?.trim()?.toLowerCase()
-
-      if (cleanNewUsername !== cleanOldUsername) {
-        apiFailureMessage = "Failed to update username"
-        await updateUsername(data.username)
+      if (data.name !== user.name || data.bio !== (user.bio ?? "")) {
+        if (!await profile.updateProfile({ name: data.name, bio: data.bio })) return
+        if (!isCurrentSession(scope)) return
+        form.resetField("name", { defaultValue: data.name })
+        form.resetField("bio", { defaultValue: data.bio })
       }
-
+      if (data.username !== user.username) {
+        failure = "Couldn’t save your username. Your other saved changes are still applied. Try again."
+        if (!await profile.updateUsername(data.username)) return
+      }
       if (!isCurrentSession(scope)) return
-      setSaved(true)
-      sessionTimeout(scope, () => setSaved(false), 2000)
-    } catch (error) {
-      if (!isCurrentSession(scope)) return
-      console.error("Save failed:", error)
-      setErrorMsg(isApiError(error) ? apiFailureMessage : getApiErrorMessage(error, "An unexpected error occurred"))
+      form.reset(data)
+      setFeedback({ text: "Changes saved." })
+    } catch {
+      if (isCurrentSession(scope)) setFeedback({ text: failure, error: true })
     } finally {
-      if (isCurrentSession(scope)) setIsSaving(false)
+      if (isCurrentSession(scope)) {
+        busy.current = false
+        setIsSaving(false)
+      }
+    }
+  })
+
+  const settings: SavedPreferences = {
+    notifications: user.notificationSettings?.notifications ?? true,
+    emailNotifications: user.notificationSettings?.emailNotifications ?? true,
+    showOnlineStatus: user.privacySettings?.showOnlineStatus ?? true,
+    readReceipts: user.privacySettings?.readReceipts ?? true,
+  }
+
+  async function updatePreferences(next: SavedPreferences) {
+    if (busy.current) return
+    busy.current = true
+    setPreferenceError("")
+    const scope = captureSession()
+    try {
+      const ok = active === "notifications"
+        ? await profile.updateNotificationSettings({ notifications: next.notifications, emailNotifications: settings.emailNotifications })
+        : await profile.updatePrivacySettings({ showOnlineStatus: next.showOnlineStatus, readReceipts: next.readReceipts })
+      if (!ok && isCurrentSession(scope)) setPreferenceError("Couldn’t save your preference. Try again.")
+    } finally {
+      if (isCurrentSession(scope)) busy.current = false
     }
   }
 
-  const onSignOut = async () => {
-    if (await logout()) window.location.replace("/sign-in")
+  async function leaveAccount(remove: boolean) {
+    if (!confirmExit() || (remove && !window.confirm("Delete your account permanently? This action cannot be undone."))) return
+    setAccountError("")
+    const ok = remove ? await profile.deleteAccount() : await useAuthStore.getState().logout()
+    if (ok) {
+      leaving.current = true
+      window.location.replace("/sign-in")
+    } else setAccountError(remove ? "Couldn’t delete your account. Try again." : "Couldn’t sign out. Try again.")
   }
-
-  const onDeleteAccount = async () => {
-    if (window.confirm("Are you sure you want to delete your account? This action cannot be undone.")) {
-      const success = await deleteAccount()
-      if (success) window.location.replace("/sign-in")
-    }
-  }
-
 
   return (
-    <div className="flex h-[100dvh] flex-col bg-background">
-      <ProfileHeader
-        isSaving={isSaving}
-        saved={saved}
-        onSave={onSave}
-        mobileNavOpen={mobileNavOpen}
-        onToggleMobileNav={() => setMobileNavOpen(!mobileNavOpen)}
-      />
-
-      <div className="flex flex-1 overflow-hidden">
-        <Sidebar
-          activeSection={activeSection}
-          onSectionClick={scrollToSection}
-          navItems={navItems}
-          onSignOut={onSignOut}
-        />
-
-        {mobileNavOpen && (
-          <MobileSidebar
-            activeSection={activeSection}
-            onSectionClick={scrollToSection}
-            navItems={navItems}
-            onSignOut={onSignOut}
-            onOverlayClick={() => setMobileNavOpen(false)}
-          />
-        )}
-
-        <main
-          ref={contentRef}
-          className="flex-1 overflow-y-auto overscroll-contain"
-          style={{ WebkitOverflowScrolling: "touch" }}
-        >
-          <div className="mx-auto max-w-2xl px-4 py-6 md:px-6 md:py-8">
-            <SettingsSection
-              id="profile"
-              title="Profile Information"
-              sectionRef={sectionRefs.profile}
-            >
-              <AvatarUpload
-                fileInputRef={fileInputRef}
-                avatarPreview={avatarPreview}
-                isUploadingAvatar={isUploadingAvatar}
-                isDraggingAvatar={isDraggingAvatar}
-                avatarError={avatarError}
-                userName={user?.name || ""}
-                userUsername={user?.username || ""}
-                onFileSelect={handleAvatarFileSelect}
-                onRemove={removeAvatar}
-                onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setIsDraggingAvatar(true) }}
-                onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); setIsDraggingAvatar(false) }}
-                onDrop={(e) => {
-                  e.preventDefault(); e.stopPropagation(); setIsDraggingAvatar(false)
-                  const file = e.dataTransfer.files?.[0]
-                  if (file) handleAvatarFileSelect(file)
-                }}
-              />
-              {errorMsg && (
-                <div className="mb-6 rounded-xl bg-destructive/10 p-4 text-sm text-destructive ring-1 ring-destructive/20 animate-in fade-in slide-in-from-top-2 duration-300">
-                  <p className="flex items-center font-medium">
-                    <span className="mr-2"></span> {errorMsg}
-                  </p>
-                </div>
-              )}
-              <ProfileForm
-                register={register}
-                errors={errors}
-                watchedUsername={watchedUsername}
-                initialUsername={user?.username}
-                usernameAvailable={usernameAvailable}
-                usernameMessage={usernameMessage}
-                isCheckingUsername={isCheckingUsername}
-              />
-            </SettingsSection>
-
-            <SettingsSection
-              id="notifications"
-              title="Notifications"
-              sectionRef={sectionRefs.notifications}
-            >
-              <NotificationSettings settings={settings} setSettings={onUpdateNotificationSettings} />
-            </SettingsSection>
-
-            <SettingsSection
-              id="privacy"
-              title="Privacy"
-              sectionRef={sectionRefs.privacy}
-            >
-              <PrivacySettings settings={settings} setSettings={onUpdatePrivacySettings} />
-            </SettingsSection>
-
-            <SettingsSection
-              id="security"
-              title="Security"
-              sectionRef={sectionRefs.security}
-            >
-              <SecuritySettings
-                settings={settings}
-                onSignOut={onSignOut}
-                onDeleteAccount={onDeleteAccount}
-                onPasswordSubmit={changePassword}
-                isLoading={isLoading}
-              />
-            </SettingsSection>
-
-            <div className="h-8" />
+    <div className="min-h-dvh bg-background pb-[max(2rem,env(safe-area-inset-bottom))]">
+      <ProfileHeader onBack={() => (leaving.current = confirmExit())} />
+      <main className="mx-auto max-w-[1200px] px-3 py-6 sm:px-6 md:py-10 lg:px-8">
+        <h1 className="text-3xl font-semibold tracking-[-.045em] md:text-4xl">Settings</h1>
+        <div className="mt-5 grid gap-4 md:grid-cols-[11rem_minmax(0,1fr)] md:gap-7 lg:mt-8 lg:grid-cols-[13rem_minmax(0,1fr)]">
+          <Sidebar activeSection={active} navItems={categories} onSectionClick={id => {
+            setPreferenceError("")
+            setActive(id as typeof active)
+          }} />
+          <div className="min-w-0">
+            {categories.map(({ id, label, description }) => (
+              <SettingsSection key={id} id={id} title={label} description={description} hidden={active !== id}>
+                {id === "profile" && (
+                  <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
+                    <AvatarUpload
+                      avatar={user.avatar} name={user.name} username={user.username}
+                      disabled={isSaving || profile.isLoading}
+                      upload={profile.uploadProfilePic} remove={profile.removeProfilePic}
+                    />
+                    <div className="min-w-0 rounded-xl border bg-card p-4 sm:p-6">
+                      <h3 className="mb-5 text-lg font-semibold tracking-tight">Profile details</h3>
+                      <ProfileForm register={form.register} errors={errors} watchedUsername={username}
+                        initialUsername={user.username} {...availability} onSubmit={save} disabled={isSaving}
+                        canSave={isDirty} feedback={feedback} />
+                    </div>
+                  </div>
+                )}
+                {(id === "notifications" || id === "privacy") && active === id && (
+                  <div className="max-w-2xl rounded-xl border bg-card p-4 sm:p-6">
+                    {id === "notifications" ? <NotificationSettings settings={settings} setSettings={updatePreferences} disabled={profile.isLoading} /> :
+                      <PrivacySettings settings={settings} setSettings={updatePreferences} disabled={profile.isLoading} />}
+                    {preferenceError && <p role="alert" className="mt-4 text-sm text-foreground">{preferenceError}</p>}
+                  </div>
+                )}
+                {id === "security" && <SecuritySettings onDirtyChange={setPasswordDirty} onPasswordSubmit={profile.changePassword}
+                  onSignOut={() => void leaveAccount(false)} onDeleteAccount={() => void leaveAccount(true)}
+                  activityError={accountError} isLoading={profile.isLoading} />}
+              </SettingsSection>
+            ))}
           </div>
-        </main>
-      </div>
+        </div>
+      </main>
     </div>
   )
 }

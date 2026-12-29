@@ -2,6 +2,12 @@
 
 - The public homepage uses fictional chat data. Its offline reconnection demo runs locally and is labeled unreleased pending production acceptance.
 
+## Application UI redesign
+
+- Settings at `/profile` separates profile identity, profile editing, notifications, privacy and security. Category switches retain in-memory edits. Browser navigation warns about dirty profile and password fields, while avatars and supported preferences use their existing writes.
+- Chat uses a split workspace from 768 CSS pixels and separate list and conversation views below it. Drafts are scoped to the conversation and live only in the mounted UI. Reading positions can restore when the saved anchor is in loaded history. Starter prompts require a successful empty history page and current synchronized authorization.
+- Verified locally with the client production build, standalone TypeScript, focused ESLint, 18 targeted Node tests, the protected shell check, and Chromium at 320, 375, 390, 768, 1024 and 1440 px plus a 667 × 340 landscape viewport. The history regression preserved its anchor within 0.75 px and passed delivery, withdrawal and recovery assertions. Desktop and mobile screenshots are in `client/coverage/ui-redesign/`. Real mobile keyboards, Cloudinary, and production delivery require separate acceptance.
+
 ## Online delivery and chat recovery
 
 - The migration preflight found a writable MongoDB 8.0.40 replica set, only the primary-key and conversation indexes on messages, and no duplicate string sender/client keys. Index creation awaits operator approval. Both auth forms passed a focused clean-logout render regression.

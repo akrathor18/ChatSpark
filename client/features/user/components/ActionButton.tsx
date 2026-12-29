@@ -1,7 +1,6 @@
 // components/profile/ActionButton.tsx
 // Responsible for: rendering the primary CTA (Edit / Continue Chat / Send Message)
 
-import Link from "next/link"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Settings, MessageSquare, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -24,7 +23,9 @@ export function ActionButton({
 
   if (isOwnProfile) {
     return (
-      <Link
+      // Full navigation lets Settings protect edits when the browser goes Back.
+      // eslint-disable-next-line @next/next/no-html-link-for-pages
+      <a
         href="/profile"
         className={cn(
           buttonVariants({ variant: "default" }),
@@ -34,7 +35,7 @@ export function ActionButton({
       >
         <Settings className="h-4 w-4" />
         Edit Profile
-      </Link>
+      </a>
     )
   }
 
