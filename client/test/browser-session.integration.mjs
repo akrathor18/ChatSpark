@@ -147,6 +147,29 @@ async function until(check, attempts = 100, label = "Browser condition") {
     assert.fail(label + " did not become true");
 }
 
+test("Homepage preview works at mobile and desktop widths", { skip: !process.env.CHROME_PATH }, async t => {
+    const { default: next } = await import("next");
+    const app = next({ dev: false, hostname: "127.0.0.1" });
+    await app.prepare();
+    const server = createServer(app.getRequestHandler()).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(async () => { server.closeAllConnections(); server.close(); await app.close(); });
+    const profile = await mkdtemp(join(tmpdir(), "chatspark-home-"));
+    const chrome = await browser(profile);
+    t.after(async () => {
+        await chrome.close();
+        if (dirname(resolve(profile)) === resolve(tmpdir())) await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const page = await chrome.tab("http://127.0.0.1:" + server.address().port, { ready: "Boolean(document.querySelector('#features'))" });
+    for (const width of [320, 768, 1440]) {
+        await page.viewport(width, 850);
+        assert.equal(await page("document.documentElement.scrollWidth <= innerWidth"), true);
+    }
+    assert.equal(await page("document.body.innerText.includes('Preview · Unreleased')"), true);
+    await page.mouse("[...document.querySelectorAll('button')].find(b => b.textContent === 'Simulate reconnection')", true);
+    await until(() => page("document.body.innerText.includes('Delivered automatically')"));
+});
+
 test("Chromium tabs fence offline logout, refresh and retained-profile restart", { timeout: 90000 }, async t => {
     const profile = await mkdtemp(join(tmpdir(), "chatspark-test-profile-"));
     let identity;

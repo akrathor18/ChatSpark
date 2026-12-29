@@ -1,5 +1,7 @@
 # ChatSpark project memory
 
+- The public homepage uses fictional chat data. Its offline reconnection demo runs locally and is labeled unreleased pending production acceptance.
+
 ## Online delivery and chat recovery
 
 - The migration preflight found a writable MongoDB 8.0.40 replica set, only the primary-key and conversation indexes on messages, and no duplicate string sender/client keys. Index creation awaits operator approval. Both auth forms passed a focused clean-logout render regression.

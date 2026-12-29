@@ -15,6 +15,7 @@ in this file.
 - AGENTS.md with development guidelines.
 
 ### Changed
+- Redesign the public homepage around a sample conversation, highlighted code, privacy controls, and a clearly labeled unreleased offline messaging preview.
 - Gate private chat visibility and durable outbox replay on completed reconnect authorization and current server-state recovery.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
