@@ -457,7 +457,7 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
 
 test("Chromium keeps a visible message anchored while older history and a live message arrive", {
     timeout: 900000,
-    skip: process.env.CHATSPARK_AUTH_BROWSER !== "1" && process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1" && process.env.CHATSPARK_BUNDLE_BROWSER !== "1" && process.env.CHATSPARK_STORE_BROWSER !== "1" && process.env.CHATSPARK_RECEIPT_BROWSER !== "1",
+    skip: process.env.CHATSPARK_AUTH_BROWSER !== "1" && process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1" && process.env.CHATSPARK_BUNDLE_BROWSER !== "1" && process.env.CHATSPARK_STORE_BROWSER !== "1" && process.env.CHATSPARK_RECEIPT_BROWSER !== "1" && process.env.CHATSPARK_SWITCH_BROWSER !== "1",
 }, async t => {
     process.env.NODE_ENV = "production";
     const { default: next } = await import("next");
@@ -514,7 +514,9 @@ test("Chromium keeps a visible message anchored while older history and a live m
         username: uiFixture ? "jordan" : "other", lastSeen: uiFixture ? createdAt : undefined });
     const outboxDeliveries = [];
     const pendingInfo = new Map();
-    const server = createServer((req, res) => {
+    const switchFixture = process.env.CHATSPARK_SWITCH_BROWSER === "1";
+    let switchTrace = [];
+    const handleFixture = (req, res) => {
         const url = new URL(req.url, "http://127.0.0.1");
         const pathname = url.pathname.replace(/\/$/, "");
         if (heldScripts?.has(pathname)) {
@@ -659,14 +661,35 @@ test("Chromium keeps a visible message anchored while older history and a live m
         }
         if (url.pathname.startsWith("/api/gateway/")) return send({ data: [], success: true });
         return handle(req, res);
+    };
+    const server = createServer((req, res) => {
+        if (!switchFixture) return handleFixture(req, res);
+        const path = new URL(req.url, "http://127.0.0.1").pathname.replace(/\/$/, "");
+        if (!path.startsWith("/api/")) return handleFixture(req, res);
+        const entry = { name: req.method + " " + path, start: performance.now() };
+        switchTrace.push(entry);
+        res.once("finish", () => { entry.ms = performance.now() - entry.start; });
+        const pause = req.method !== "GET" ? 0 :
+            path.includes("/messages/") ? 80 : path.includes("/conversations/") ? 70 :
+                path.endsWith("/conversations") ? 100 : path.endsWith("/users/blocked") ? 55 : 0;
+        setTimeout(() => handleFixture(req, res), pause);
     });
     const io = new SocketServer(server);
     io.on("connection", client => {
         socket = client;
-        client.on("register_user", ack => { if (typeof ack === "function") ack({ ok: true }); });
+        const acknowledge = (name, reply, ack) => {
+            if (typeof ack !== "function") return;
+            if (!switchFixture) return ack(reply);
+            const entry = { name, start: performance.now() };
+            switchTrace.push(entry);
+            setTimeout(() => { entry.ms = performance.now() - entry.start; ack(reply); }, 25);
+        };
+        client.on("register_user", ack => acknowledge("register_user", { ok: true }, ack));
         client.on("get_online_users", ack => { if (!rejectProfile && typeof ack === "function") ack({ ok: true, users: [] }); });
-        client.on("set_active_conversation", (payload, ack) => ack(snapshotAccessRevoked && payload.conversationId === conversationId
-            ? { ok: false, code: "UNAVAILABLE" } : { ok: true, conversationId: payload.conversationId, canSend: Boolean(payload.conversationId) }));
+        client.on("set_active_conversation", (payload, ack) => acknowledge("set_active_conversation",
+            snapshotAccessRevoked && payload.conversationId === conversationId
+                ? { ok: false, code: "UNAVAILABLE" }
+                : { ok: true, conversationId: payload.conversationId, canSend: Boolean(payload.conversationId) }, ack));
         client.on("send_message", payload => { sent = payload; });
     });
     server.listen(0, "127.0.0.1");
@@ -699,6 +722,43 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const nativeFetch = window.fetch.bind(window);
         window.fetch = (input, ...args) => nativeFetch(typeof input === "string" ? redirectSocket(input) : input, ...args);
     `;
+    if (switchFixture) {
+        const origin = "http://127.0.0.1:" + server.address().port;
+        const cookie = { name: "__Host-chatspark-session", value: "fixture-only" };
+        const report = (kind, data) => console.log("SWITCH", JSON.stringify({ kind, ...data }));
+        for (let run = 1; run <= 7; run++) {
+            switchTrace = [];
+            const page = await chrome.tab(origin + "/chat", { init, cookie, ready: 'document.body?.innerText.includes("@peer")' });
+            try {
+                report("startup", { run, registration: switchTrace.find(entry => entry.name === "register_user")?.ms });
+                for (const [kind, id, text] of [["uncached", conversationId, "history message 100"],
+                    ["uncached", otherConversationId, "Other conversation"], ["revisited", conversationId, "history message 100"]]) {
+                    switchTrace = [];
+                    const timings = await page(`new Promise((resolve, reject) => {
+                        const start = performance.now();
+                        let visible;
+                        const timer = setTimeout(() => { observer.disconnect(); reject(Error("Switch readiness timed out")); }, 10000);
+                        const check = () => {
+                            if (!document.querySelector('[data-virtuoso-scroller]')?.innerText.includes(${JSON.stringify(text)})) return;
+                            visible ??= performance.now() - start;
+                            if (document.body.innerText.includes("Sending is paused until chat is synchronized.")) return;
+                            observer.disconnect();
+                            clearTimeout(timer);
+                            resolve({ visible, ready: performance.now() - start });
+                        };
+                        const observer = new MutationObserver(check);
+                        observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+                        document.querySelector('[data-conversation="${id}"]').click();
+                    })`);
+                    const first = switchTrace[0]?.start;
+                    report(kind, { run, ...timings, trace: switchTrace.map(({ name, start, ms }) => ({ name, start: start - first, ms })) });
+                }
+            } finally {
+                await page.close();
+            }
+        }
+        return;
+    }
     if (receiptFixture) {
         for (const size of [1, 10, 50, 100]) await t.test(`receipt batch ${size}`, async () => {
             const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {

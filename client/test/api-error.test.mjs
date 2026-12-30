@@ -1166,6 +1166,68 @@ test("recovery independently authorizes selected chat and allows delivery while 
     assert.equal(calls.filter(path => path === "/conversations/").length, 1);
 });
 
+test("recovery observes descriptor denial after an earlier authorized history read", async t => {
+    const chat = useConversationStore.getState;
+    chat().setSelectedConversationId(recoveryA);
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    let releaseList, revoked = false, historyAnswered = false, descriptorReads = 0;
+    const listGate = new Promise(resolve => { releaseList = resolve; });
+    mockHistoryAdapter(t, async config => {
+        if (config.url === "/conversations/") await listGate;
+        if (config.url === `/messages/${recoveryA}`) historyAnswered = true;
+        if (config.url === `/conversations/${recoveryA}`) {
+            descriptorReads++;
+            if (revoked) throw httpFailure(404, {});
+        }
+        return historyResponse(recoveryResponses(config), config);
+    });
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
+        register: async () => {}, select: async id => ({ ok: true, conversationId: id, canSend: Boolean(id) }) });
+    t.after(() => { owner.dispose(); releaseList(); });
+    owner.transportChanged();
+    await untilRecovery(() => historyAnswered && useMessageStore.getState().messages[recoveryA]?.length === 1);
+    assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
+    revoked = true;
+    releaseList();
+    await untilRecovery(() => chat().selectedConversationId === null);
+    assert.equal(descriptorReads, 1);
+    assert.equal(useMessageStore.getState().messages[recoveryA], undefined);
+    assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
+});
+
+test("recovery repeats room and policy checks when a block arrives during selection", async t => {
+    const chat = useConversationStore.getState;
+    chat().setSelectedConversationId(recoveryA);
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    let releaseDescriptor, blocked = false, roomChecks = 0, descriptorChecks = 0;
+    const descriptorGate = new Promise(resolve => { releaseDescriptor = resolve; });
+    mockHistoryAdapter(t, async config => {
+        if (config.url === `/conversations/${recoveryA}`) {
+            const canSend = !blocked;
+            if (++descriptorChecks === 1) await descriptorGate;
+            return historyResponse({ data: { ...recoveryRow(recoveryA), canSend } }, config);
+        }
+        if (config.url === "/users/blocked") return historyResponse(blocked ? [recoveryPeer] : [], config);
+        return historyResponse(recoveryResponses(config), config);
+    });
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
+        register: async () => {}, select: async id => {
+            roomChecks++;
+            return { ok: true, conversationId: id, canSend: !blocked };
+        } });
+    t.after(() => { owner.dispose(); releaseDescriptor(); });
+    owner.transportChanged();
+    await untilRecovery(() => descriptorChecks === 1);
+    blocked = true;
+    chat().addBlockedByMe(recoveryPeer._id);
+    releaseDescriptor();
+    await untilRecovery(() => connectivityStore.getState().recovery === "synchronized");
+    assert.equal(roomChecks, 2);
+    assert.equal(descriptorChecks, 2);
+    assert.deepEqual(chat().blockedByMe, [recoveryPeer._id]);
+    assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
+});
+
 test("rapid A B A delayed acknowledgments cannot restore obsolete delivery readiness", async t => {
     useConversationStore.setState({ selectedConversationId: recoveryA });
     connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });

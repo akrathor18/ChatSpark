@@ -191,20 +191,24 @@ export const getUserConversationsService = async (userId: string, page = 1, limi
     return acc;
   }, {});
 
-  // Query 2: get conversations + other members in parallel
-  const [conversations, members, viewerVisible] = await Promise.all([
-    Conversation.find({
-      _id: { $in: conversationIds },
-      "deletedFor.user": { $ne: userId },
-    })
-      .sort({ updatedAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
+  const conversations = await Conversation.find({
+    _id: { $in: conversationIds },
+    "deletedFor.user": { $ne: userId },
+  })
+    .select("type lastMessageId lastMessageAt")
+    .sort({ updatedAt: -1 })
+    .skip(skip)
+    .limit(limit)
+    .lean();
+
+  if (!conversations.length) return [];
+
+  const [members, viewerVisible] = await Promise.all([
     ConversationMember.find({
-      conversationId: { $in: conversationIds },
+      conversationId: { $in: conversations.map(row => row._id) },
       userId: { $ne: userId },
     })
+      .select("conversationId userId")
       .populate("userId", "name username email avatar lastSeen privacySettings.showOnlineStatus")
       .lean(),
     viewerAllowsPresence(userId),

@@ -8,6 +8,7 @@ import { User } from "../dist/models/user.model.js";
 import { createMessage, deleteMessageForUser, editMessage, getConversationMessages, getMessageHistory, getMessageInfo, serializeForViewer, unsendMessage } from "../dist/services/message.service.js";
 import { parseMessagePagination } from "../dist/services/messagePagination.js";
 import { deleteChatForUserService, markAsReadService } from "../dist/services/conversation.service.js";
+import { getUserConversationsController } from "../dist/controllers/conversation.controller.js";
 import { registerHandlers } from "../dist/socket/handlers.js";
 import { encrypt } from "../dist/utils/encryption.js";
 
@@ -16,14 +17,17 @@ const [alice, bob, outsider, chat, foreignChat, localMessage, foreignMessage, or
 const ids = { alice: String(alice), bob: String(bob), outsider: String(outsider), chat: String(chat) };
 const messageId = String(localMessage);
 let memberships, messages, users, conversations;
+let listMetrics;
 const stagedWrites = new WeakMap();
 
 function matches(row, filter) {
   return Object.entries(filter).every(([key, value]) => {
     if (key === "$and") return value.every(predicate => matches(row, predicate));
     if (key === "$or") return value.some(predicate => matches(row, predicate));
-    const actual = row[key];
+    const actual = key === "deletedFor.user" ? row.deletedFor?.map(entry => entry.user) : row[key];
+    if (key === "deletedFor.user" && value?.$ne) return !actual?.some(id => String(id) === String(value.$ne));
     if (value?.$lt) return actual instanceof Date ? actual < value.$lt : String(actual) < String(value.$lt);
+    if (value?.$gt) return actual > value.$gt;
     if (value instanceof Date) return actual.getTime() === value.getTime();
     if (value?.$in) return value.$in.some(id => String(id) === String(actual));
     if (value?.$nin) return !actual.some(id => value.$nin.some(excluded => String(excluded) === String(id)));
@@ -48,14 +52,22 @@ function fixture(t, model, rows) {
     }
     return found;
   };
-  t.mock.method(collection, "findOne", async filter => find(filter)[0] ?? null);
+  const record = (operation, count) => listMetrics?.push({ model: model.modelName, operation, count });
+  t.mock.method(collection, "findOne", async filter => {
+    const row = find(filter)[0] ?? null;
+    record("findOne", Number(Boolean(row)));
+    return row;
+  });
   t.mock.method(collection, "find", (filter, options = {}) => ({ toArray: async () => {
     const found = find(filter);
     if (options.sort?.createdAt === -1) {
       assert.deepEqual(options.sort, { createdAt: -1, _id: -1 });
       found.sort((a, b) => b.createdAt - a.createdAt || String(b._id).localeCompare(String(a._id)));
     }
-    return options.limit ? found.slice(0, options.limit) : found;
+    if (options.sort?.updatedAt === -1) found.sort((a, b) => b.updatedAt - a.updatedAt);
+    const page = found.slice(options.skip ?? 0, options.limit ? (options.skip ?? 0) + Math.abs(options.limit) : undefined);
+    record("find", page.length);
+    return page;
   } }));
   t.mock.method(collection, "insertOne", async (row, options) => {
     if (model === Message && row.clientMessageId && rows.some(existing =>
@@ -82,6 +94,7 @@ function fixture(t, model, rows) {
 }
 
 beforeEach(t => {
+  listMetrics = undefined;
   process.env.MESSAGE_ENCRYPTION_KEY = "11".repeat(32);
   memberships = [[chat, alice], [chat, bob], [foreignChat, outsider], [orphan, alice]]
     .map(([conversationId, userId]) => ({ _id: new Types.ObjectId(), conversationId, userId }));
@@ -99,6 +112,114 @@ beforeEach(t => {
   fixture(t, ConversationMember, memberships);
   fixture(t, Message, messages);
   fixture(t, User, users);
+});
+
+function seedList(size) {
+  conversations.length = memberships.length = messages.length = 0;
+  const older = new Date("2025-01-01");
+  const content = encrypt("synthetic list preview");
+  for (let i = 0; i < size; i++) {
+    const conversationId = new Types.ObjectId();
+    const partner = new Types.ObjectId();
+    const message = new Types.ObjectId();
+    const updatedAt = new Date(Date.UTC(2026, 0, 1, 0, i));
+    users.push({ _id: partner, name: "Synthetic peer", privacySettings: { showOnlineStatus: true }, lastSeen: older });
+    conversations.push({ _id: conversationId, type: "direct", updatedAt, lastMessageAt: updatedAt, lastMessageId: message, deletedFor: [] });
+    memberships.push({ conversationId, userId: alice, lastReadAt: older }, { conversationId, userId: partner });
+    messages.push({ _id: message, conversationId, senderId: partner, createdAt: updatedAt, isUnsent: false, deletedFor: [], content });
+  }
+}
+
+async function getList(page = 1) {
+  let status, result;
+  await getUserConversationsController({ user: { id: ids.alice }, query: { page: String(page) } }, {
+    status(code) { status = code; return this; },
+    json(body) { result = JSON.stringify(body); },
+  });
+  assert.equal(status, 200, result);
+  return { bytes: Buffer.byteLength(result), body: JSON.parse(result) };
+}
+
+test("conversation list workload reports controller timings and collection results", async t => {
+  t.mock.method(Message.collection, "countDocuments", async filter => {
+    listMetrics?.push({ model: Message.modelName, operation: "count", count: 0 });
+    return messages.filter(row => matches(row, filter)).length;
+  });
+  for (const size of [10, 50, 100, 500]) {
+    seedList(size);
+    await getList();
+    const times = [];
+    let result;
+    for (let run = 0; run < 9; run++) {
+      listMetrics = [];
+      const start = performance.now();
+      result = await getList();
+      times.push(performance.now() - start);
+    }
+    const pageSize = Math.min(20, size);
+    assert.deepEqual(result.body.data.map(row => row.conversationId), conversations.slice(-pageSize).reverse().map(row => String(row._id)));
+    assert.ok(result.body.data.every(row => row.unreadCount === 1 && row.lastMessage === "synthetic list preview"));
+    times.sort((a, b) => a - b);
+    const rows = (model, operation) => listMetrics.filter(entry => entry.model === model.modelName && entry.operation === operation)
+      .map(entry => entry.count);
+    assert.deepEqual(rows(ConversationMember, "find"), [size, pageSize]);
+    assert.deepEqual(rows(User, "find"), [pageSize]);
+    console.log("LIST", JSON.stringify({ size, operations: listMetrics.length, unreadQueries: rows(Message, "count").length,
+      documents: listMetrics.reduce((sum, entry) => sum + entry.count, 0),
+      memberships: rows(ConversationMember, "find"), participants: rows(User, "find"),
+      bytes: result.bytes, times: [times[0], times[4], times.at(-1)] }));
+  }
+});
+
+test("conversation list scopes population to visible pages and preserves read-marker behavior", async t => {
+  seedList(23);
+  t.mock.method(Message.collection, "countDocuments", async filter => messages.filter(row => matches(row, filter)).length);
+  const recent = conversations.at(-1);
+  const withdrawn = messages.at(-2);
+  recent.deletedFor.push({ user: alice });
+  withdrawn.isUnsent = true;
+  users[0].blockedUsers.push(memberships.at(-3).userId);
+  const first = (await getList()).body.data;
+  const last = (await getList(2)).body.data;
+  assert.deepEqual([...first, ...last].map(row => row.conversationId),
+    conversations.slice(0, -1).reverse().map(row => String(row._id)));
+  assert.equal(first[0].lastMessage, null);
+  assert.equal(first[0].lastMessageId, null);
+  assert.equal(first[0].unreadCount, 1);
+  assert.equal(last.length, 2);
+  const [filter, options] = ConversationMember.collection.find.mock.calls.at(-1).arguments;
+  assert.deepEqual(filter.conversationId.$in.map(String), last.map(row => row.conversationId));
+  assert.equal(options.projection.conversationId, 1);
+  assert.equal(options.projection.userId, 1);
+  listMetrics = [];
+  assert.deepEqual((await getList(3)).body.data, []);
+  assert.equal(listMetrics.length, 2);
+  await markAsReadService(first[0].conversationId, ids.alice);
+  assert.equal((await getList()).body.data[0].unreadCount, 0);
+  const membership = memberships.findIndex(row => String(row.conversationId) === first[0].conversationId && String(row.userId) === ids.alice);
+  memberships.splice(membership, 1);
+  assert.ok((await getList()).body.data.every(row => row.conversationId !== first[0].conversationId));
+  memberships.length = 0;
+  listMetrics = [];
+  assert.deepEqual((await getList()).body.data, []);
+  assert.equal(listMetrics.length, 1);
+});
+
+test("conversation list checks preview visibility after unread work settles", async t => {
+  seedList(1);
+  let release, entered;
+  const countStarted = new Promise(resolve => { entered = resolve; });
+  t.mock.method(Message.collection, "countDocuments", () => new Promise(resolve => {
+    release = resolve;
+    entered();
+  }));
+  const response = getList();
+  await countStarted;
+  messages[0].isUnsent = true;
+  release(1);
+  const [row] = (await response).body.data;
+  assert.equal(row.lastMessage, null);
+  assert.equal(row.unreadCount, 1);
 });
 
 function send(senderId, extra = {}) {

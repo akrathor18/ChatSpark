@@ -16,6 +16,7 @@ in this file.
 - AGENTS.md with development guidelines.
 
 ### Changed
+- Load sidebar participants only for conversations on the requested page.
 - Apply read receipts in one message-store update and fetch only the message IDs, sender IDs and privacy preferences needed by the receipt handler.
 - Keep inactive conversation updates from remapping active chat history or rerendering the chat window.
 - Load Markdown and syntax highlighting on demand in chat, and keep ordinary message text on the lightweight rendering path.

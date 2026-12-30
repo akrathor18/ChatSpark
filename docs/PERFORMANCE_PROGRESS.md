@@ -161,3 +161,103 @@ The fixtures exercised reciprocal opt-outs, membership, the existing block and d
 Suggested commit message
 
 `perf(chat): batch read receipts and narrow receipt queries`
+
+## Phase 3A — Conversation switching
+
+**Investigation accepted, implementation deferred.** The audit at clean revision `2d3d10fc0f0b00487beafd0e963c0f30f6ac5572` retained the current production sequence. Starting the full descriptor alongside the other reads would move its authorization and participant observations earlier. Request ownership and cancellation protect against old selections. They cannot identify an earlier successful descriptor whose authorization changed during the same selection.
+
+### Dependency sequence and blocker
+
+1. Recovery awaits the socket registration promise for the current connection epoch and requests the active-room acknowledgement. A rejected room selection can clear the target before any recovery GET. Registration is already shared per epoch by `client/lib/socket.ts`, including the promise awaited when changing rooms.
+2. The list, selected history and block list run concurrently. The stores guard their own results. The selection's independent REST read-marker write can overlap this work.
+3. After the batch, the descriptor rechecks membership and send policy, and its participant projection is applied. Readiness still requires the current request owner, matching room and descriptor send policy, and no invalidation during the pass.
+
+The targeted denial regression lets authorized history resolve while the list is held. Membership then changes, and the trailing descriptor returns 404. The selected conversation is cleared, loaded history is discarded, and sending stays unavailable. In the same fixture an earlier descriptor would have returned success. The sidebar page omits that target even while authorized, so its absence cannot substitute for the trailing check. An earlier participant projection can also reintroduce presence fields that the concurrent list cleared. Merging success results at the end or giving observed 404s priority does not recover a denial that was never queried.
+
+The available overlap therefore does not preserve the existing observation boundary. A separate design could explore an authoritative final check with a smaller response or server-issued freshness information covering membership, block policy and participant privacy. Any refresh reuse or protocol change needs approval. No caching, request removal or production source changes were made.
+
+### Repeated baseline measurements
+
+The existing production bundle ran against the loopback Chromium and Socket.IO fixture. Seven fresh documents each opened A, opened B for the first time, and returned to A. Timings are median and observed range, in milliseconds. A has 50 initial history rows and B has one. The first open also includes first-use UI work. History visibility is the first DOM observation of the target row. The send-ready proxy requires that row and the removal of the paused-send notice. Socket durations measure fixture handling through acknowledgement, while REST durations measure fixture ingress through response completion. These surfaces do not isolate network RTTs or production backend processing.
+
+| Switch | Samples | History visible, median (range) | Send-ready proxy, median (range) |
+| --- | ---: | ---: | ---: |
+| First open of A | 7 | 677 (606–856) | 677 (606–856) |
+| First open of B | 7 | 233 (196–366) | 330 (302–452) |
+| Return to A | 7 | 395 (363–444) | 412 (363–457) |
+
+| Operation | Samples | Duration, median (range) |
+| --- | ---: | ---: |
+| Initial socket registration | 7 | 30 (25–38) |
+| Room selection acknowledgement | 21 | 31 (24–39) |
+| Conversation list | 21 | 110 (102–150) |
+| Message history | 21 | 87 (82–104) |
+| Block list | 21 | 66 (57–83) |
+| Conversation descriptor | 21 | 82 (71–123) |
+| REST read marker | 21 | 5 (1–18) |
+
+Each timed switch recorded one room-selection event, zero new registration events, four recovery GETs and one read-marker PATCH for the fixture's known target. After each batch the descriptor started in a separate stage. The fixture used the same configured delays for all runs. Differences between the two first-open targets and the revisit include content and browser work. The sample supports ranges, with no stable tail percentile. There is no optimized dataset or measured latency improvement because the production dependency depth and operation counts were retained.
+
+Reproduce from `client/` with `CHROME_PATH` and `CHATSPARK_SWITCH_BROWSER=1` set, then run `node --test-name-pattern="Chromium keeps" test/browser-session.integration.mjs` against the production build.
+
+### Changed files and verification
+
+- `client/test/browser-session.integration.mjs` adds opt-in repeated timing and request tracing.
+- `client/test/api-error.test.mjs` covers the late descriptor denial and a block arriving during selection.
+- `docs/PERFORMANCE_PROGRESS.md` and `MEMORY.md` record the safety finding and measurements.
+
+The timing fixture passed all 21 switches. Focused Node checks passed 13/13, including rapid A → B → A with late acknowledgements, late descriptor denial, block changes, and recovery ownership. Chromium history and cross-tab regressions passed 12/12, including live arrivals during history loading, withdrawal, draft preservation, logout, account replacement, reconnect and offline outbox replay. The history anchor moved 0.75 px against the strict 8 px limit. Standalone TypeScript, focused ESLint, fixture syntax and `git diff --check` passed. The timing fixture used the existing clean production build. Full suites, hosted measurements and a fresh production build were deferred for this fixture-only change.
+
+Suggested commit message
+
+`test(chat): measure conversation switches and cover authorization races`
+
+## Phase 3B — Conversation list
+
+PERF-03. The service selects the same viewer membership window, applies the existing viewer deletion filter and sort, and then loads peer memberships and participant profiles for the returned page. A page with no rows returns before participant and viewer-presence lookups. The conversation projection retains type and canonical preview pointers. The peer membership projection keeps conversation and user IDs. The participant projection still provides every response field, including email and the privacy preference needed to gate last-seen data. The client still requests page 1 with a limit of 20.
+
+- `server/src/services/conversation.service.ts` implements page-scoped participant reads. The Phase 3A trailing descriptor authorization check stays in place.
+- `server/test/conversationAuthorization.test.mjs` adds a controller workload, paging and read-marker regressions, and a withdrawal crossing a pending count.
+- `CHANGELOG.md`, `MEMORY.md` and this report record the change and its measurements.
+
+### Synthetic controller measurements
+
+The fixture invoked the real controller and Mongoose queries with collection I/O mocked. It used unique peers and one unread message per conversation, one warm-up, and nine timed invocations at each size. Documents are rows returned by collection mocks, excluding count results. Bytes are the controller's serialized JSON response. Time is median with minimum–maximum in parentheses, in milliseconds.
+
+| Account conversations | Collection operations | Unread queries | Documents returned | Peer memberships / profiles, each | JSON bytes | Mocked controller ms before → after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 16 → 16 | 10 → 10 | 51 → 51 | 10 → 10 | 3,130 → 3,130 | 16.9 (10.9–29.0) → 21.0 (16.7–33.8) |
+| 50 | 26 → 26 | 20 → 20 | 191 → 131 | 50 → 20 | 6,200 → 6,200 | 34.7 (31.3–44.7) → 35.6 (26.9–51.1) |
+| 100 | 26 → 26 | 20 → 20 | 341 → 181 | 100 → 20 | 6,200 → 6,200 | 72.9 (68.7–96.1) → 58.1 (48.1–76.4) |
+| 500 | 26 → 26 | 20 → 20 | 1,541 → 581 | 500 → 20 | 6,200 → 6,200 | 1,121.6 (1,043.7–1,342.0) → 339.1 (322.0–411.3) |
+
+The 500-conversation fixture returned 960 fewer documents (62.3%) and populated 96% fewer peers. Viewer memberships still scale with total conversations. The new page dependency adds a serial step before peer population. The mocked duration includes JavaScript filtering and Mongoose population overhead and measures the controller with collection I/O replaced.
+
+### Disposable MongoDB measurements
+
+Compared the baseline and optimized services on a local MongoDB 8.0 process bound to loopback with a fresh temporary database. The fixture used 12 messages per conversation, one warm-up per version, then nine invocations in alternating order. Each comparison asserted byte-for-byte equality of the serialized service result. Times include MongoDB, Mongoose and JSON serialization and exclude HTTP. The temporary database used default `_id` indexes only. No application indexes were provisioned.
+
+| Account conversations | Baseline service ms, median (range) | Optimized service ms, median (range) |
+| ---: | ---: | ---: |
+| 10 | 54.5 (43.0–80.7) | 51.3 (44.6–65.6) |
+| 50 | 71.9 (56.9–104.5) | 78.7 (59.6–157.5) |
+| 100 | 74.2 (67.9–88.5) | 67.0 (62.1–96.5) |
+| 500 | 160.5 (153.8–207.8) | 135.4 (122.3–179.1) |
+
+At 500 conversations, the peer-membership execution plan returned 500 → 20 documents while examining 1,000 in both versions and zero index keys. The baseline root stage was `COLLSCAN`; the optimized root was `PROJECTION_SIMPLE` above the scan. A representative find using the unread-count predicate returned six rows and examined 6,000 documents and zero keys. This is a predicate plan, not the internal count plan. These plans show reduced returned work in the unindexed fixture. Deployed index coverage and conversation-switching latency were not measured.
+
+### Deferred query and contract changes
+
+Each unread count uses its conversation's own `lastReadAt` cutoff and excludes the viewer's outgoing messages. The existing count does not filter withdrawn or deleted message rows. A candidate batch could use one cutoff predicate per conversation plus grouping, but command count alone does not establish a benefit over the existing conversation-index lookups across histories and visibility patterns. Exact counts and read-marker semantics remain as implemented.
+
+Canonical previews are fetched after unread counts settle. The new regression holds a count while the last message is withdrawn. The trailing preview query omits it. An earlier preview query could return the old message and publish it after the withdrawal. Moving that query earlier requires an independent freshness check.
+
+The controller still parses page and limit as before. Separately propose positive integers and a maximum limit of 100, subject to API consumer review and approval. This would change handling of requests outside those bounds.
+
+### Focused verification
+
+The server TypeScript build and 8/8 focused server checks passed. The checks covered empty and out-of-range pages, large accounts, visible page order, read-marker updates, deleted conversations, preview withdrawal, membership removal, block policy and bilateral presence. The server test run reported existing Mongoose warnings about the deprecated `new` option. Client recovery and list reconciliation checks passed 20/20, including live updates crossing list reads, session replacement, logout and reconnect. Production data, full suites and browser timing were outside this phase.
+
+Suggested commit message
+
+`perf(chat): scope conversation participant queries to the requested page`
