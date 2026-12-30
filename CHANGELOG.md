@@ -25,6 +25,10 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Prevent sign-in and sign-up forms from flashing while the browser verifies a returning session.
+- Let authorized online sends resume while optional profile and presence refreshes are pending.
+- Keep Google and GitHub callbacks on the verified application credential handoff when the shared NextAuth callback URL changes.
+- Redirect verified sessions away from sign-in and sign-up, and locked protected sessions to sign-in.
 - Show conversation starters only after current authorized history confirms that the conversation is empty.
 - Match Settings controls to supported browser alerts and remove inactive composer attachment controls.
 - Keep login and registration free of routine session notices after logout.

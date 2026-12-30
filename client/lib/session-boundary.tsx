@@ -14,11 +14,12 @@ export function SessionLifecycle() {
 }
 
 export function SessionBoundary({ onboarding = false, chat = false, children }: { onboarding?: boolean; chat?: boolean; children: ReactNode }) {
-    const { status, generation, onboarded, notice } = useStore(sessionStore);
+    const { status, generation, onboarded, notice, transition } = useStore(sessionStore);
     const redirect = status === "active" && onboarding === onboarded;
     useEffect(() => {
         if (redirect) window.location.replace(onboarded ? "/chat" : "/onboarding");
-    }, [redirect, onboarded]);
+        else if (status === "locked" && generation > 0 && !transition) window.location.replace("/sign-in");
+    }, [redirect, onboarded, status, generation, transition]);
     if (status === "active" && !redirect) return <div data-private-root key={generation} className="contents">{children}</div>;
     const locked = status === "locked" && (generation > 0 || !!notice);
     const actions = <>

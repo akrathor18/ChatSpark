@@ -1068,21 +1068,26 @@ async function untilRecovery(condition) {
     assert.fail("Recovery condition did not complete");
 }
 
-test("recovery independently authorizes selected chat and gates delivery on all required reads", async t => {
+test("recovery independently authorizes selected chat and allows delivery while the profile refresh is pending", async t => {
     useConversationStore.setState({ selectedConversationId: recoveryA });
     connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
     const calls = [];
+    let resolveProfile;
+    const pendingProfile = new Promise(resolve => { resolveProfile = resolve; });
     mockHistoryAdapter(t, async config => {
         calls.push(config.url);
+        if (config.url === "/users/profile") await pendingProfile;
         return historyResponse(recoveryResponses(config), config);
     });
     const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
         register: async () => { calls.push("register"); }, select: async id => { calls.push("room"); return { ok: true, conversationId: id, canSend: Boolean(id) }; } });
-    t.after(owner.dispose);
+    t.after(() => { owner.dispose(); resolveProfile(); });
     owner.transportChanged();
     assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
     await untilRecovery(() => socketDeliveryReady(captureSession(), recoveryA));
-    assert.deepEqual(calls.slice(0, 2), ["register", "room"]);
+    assert.ok(calls.includes("/users/profile"));
+    assert.ok(calls.indexOf("register") < calls.indexOf("room"));
+    resolveProfile();
     assert.equal(calls.filter(path => path === "/conversations/").length, 1);
     assert.ok(calls.includes(`/conversations/${recoveryA}`));
     assert.equal(useConversationStore.getState().selectedConversationUser.user.id, recoveryPeer._id);

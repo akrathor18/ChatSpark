@@ -168,6 +168,7 @@ async function until(check, attempts = 100, label = "Browser condition") {
 }
 
 test("Homepage preview works at mobile and desktop widths", { skip: !process.env.CHROME_PATH }, async t => {
+    process.env.NODE_ENV = "production";
     const { default: next } = await import("next");
     const app = next({ dev: false, hostname: "127.0.0.1" });
     await app.prepare();
@@ -450,8 +451,9 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
 
 test("Chromium keeps a visible message anchored while older history and a live message arrive", {
     timeout: 900000,
-    skip: process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1",
+    skip: process.env.CHATSPARK_AUTH_BROWSER !== "1" && process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1",
 }, async t => {
+    process.env.NODE_ENV = "production";
     const { default: next } = await import("next");
     const requireServer = createRequire(new URL("../../server/package.json", import.meta.url));
     const { Server: SocketServer } = requireServer("socket.io");
@@ -471,6 +473,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
         createdAt, replyTo: n === 100 ? { _id: (99).toString(16).padStart(24, "0"),
             content: "history message 99", isUnsent: false } : null, status: "sent", content: "history message " + n });
     const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i));
+    let rejectIdentity = false;
+    let finishLogout;
+    let rejectProfile = false;
+    let profileFailures = 0;
     let releaseOlder;
     let holdOlder;
     let releaseNewest;
@@ -502,7 +508,15 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const url = new URL(req.url, "http://127.0.0.1");
         const pathname = url.pathname.replace(/\/$/, "");
         const send = data => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(data)); };
-        if (pathname === "/api/auth/identity") return send(identity);
+        if (pathname === "/api/auth/identity") {
+            if (rejectIdentity) { res.statusCode = 401; return send({ kind: "unauthenticated" }); }
+            return send(identity);
+        }
+        if (pathname === "/api/gateway/auth/logout") {
+            finishLogout = () => send({ success: true });
+            return;
+        }
+        if (pathname === "/api/auth/csrf" && finishLogout) { res.statusCode = 503; return res.end(); }
         if (pathname === "/api/gateway/users/profile" && uiFixture && req.method === "PATCH") {
             const chunks = [];
             req.on("data", chunk => chunks.push(chunk));
@@ -514,7 +528,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
             });
             return;
         }
-        if (pathname === "/api/gateway/users/profile") return send(uiFixture ? viewer : { _id: accountId, name: "Viewer" });
+        if (pathname === "/api/gateway/users/profile") {
+            if (rejectProfile) { profileFailures++; res.statusCode = 503; return send({ code: "TEMPORARILY_UNAVAILABLE" }); }
+            return send(uiFixture ? viewer : { _id: accountId, name: "Viewer" });
+        }
         if (pathname === "/api/gateway/users/upload-profile" && uiFixture) {
             req.resume();
             req.on("end", () => {
@@ -627,7 +644,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
     io.on("connection", client => {
         socket = client;
         client.on("register_user", ack => { if (typeof ack === "function") ack({ ok: true }); });
-        client.on("get_online_users", ack => { if (typeof ack === "function") ack({ ok: true, users: [] }); });
+        client.on("get_online_users", ack => { if (!rejectProfile && typeof ack === "function") ack({ ok: true, users: [] }); });
         client.on("set_active_conversation", (payload, ack) => ack(snapshotAccessRevoked && payload.conversationId === conversationId
             ? { ok: false, code: "UNAVAILABLE" } : { ok: true, conversationId: payload.conversationId, canSend: Boolean(payload.conversationId) }));
         client.on("send_message", payload => { sent = payload; });
@@ -662,6 +679,68 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const nativeFetch = window.fetch.bind(window);
         window.fetch = (input, ...args) => nativeFetch(typeof input === "string" ? redirectSocket(input) : input, ...args);
     `;
+    await t.test("verified sessions leave guest routes and guests leave protected routes", async () => {
+        const origin = "http://127.0.0.1:" + server.address().port;
+        for (const path of ["/sign-in", "/sign-up"]) {
+            const response = await fetch(origin + path, { headers: { cookie: "__Host-chatspark-session=fixture-only" } });
+            assert.equal(response.status, 200);
+            assert.doesNotMatch(await response.text(), /<form\b/);
+        }
+        const page = await chrome.tab(origin + "/sign-in", {
+            init, ready: 'location.pathname === "/chat"',
+            cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
+        });
+        try {
+            await until(() => page('Boolean(document.querySelector("[data-private-root]"))'));
+            await page('window.beforeGuestNavigation = true; location.assign("/sign-up"); true');
+            await until(() => page('!window.beforeGuestNavigation && location.pathname === "/chat" && Boolean(document.querySelector("[data-private-root]"))'));
+            identity.isOnboarded = false;
+            await page('location.assign("/sign-in"); true');
+            await until(() => page('location.pathname === "/onboarding" && Boolean(document.querySelector("[data-private-root]"))'));
+        } finally {
+            identity.isOnboarded = true;
+            await page.close();
+        }
+        const guest = await chrome.tab(origin + "/chat", {
+            init: 'localStorage.removeItem("chatspark.session.v1.head")',
+            ready: 'location.pathname === "/sign-in" && document.body?.innerText.includes("Welcome back")',
+        });
+        await guest.close();
+        rejectIdentity = true;
+        try {
+            const expired = await chrome.tab(origin + "/profile", {
+                init: init.replace(transitionId, crypto.randomUUID()),
+                ready: 'location.pathname === "/sign-in" && document.body?.innerText.includes("Welcome back")',
+                cookie: { name: "__Host-chatspark-session", value: "expired-fixture" },
+            });
+            await expired.close();
+        } finally { rejectIdentity = false; }
+    });
+    await t.test("initiating tab stays on the protected shell until logout settles", async () => {
+        const origin = "http://127.0.0.1:" + server.address().port;
+        identity.transitionId = crypto.randomUUID();
+        const page = await chrome.tab(origin + "/profile", {
+            init: init.replace(transitionId, identity.transitionId),
+            ready: 'Boolean(document.querySelector("[data-private-root]"))',
+            cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
+        });
+        try {
+            const security = '[...document.querySelectorAll("button")].find(button => button.textContent.trim() === "Security")';
+            await until(() => page(`Boolean(${security})`));
+            await page(`(${security}).click(); true`);
+            const signOut = '[...document.querySelectorAll("button")].find(button => button.textContent.trim() === "Sign out")';
+            await page.mouse(signOut, true);
+            await until(() => Boolean(finishLogout), 150, "Backend logout started");
+            assert.equal(await page('location.pathname === "/profile" && !document.querySelector("[data-private-root]")'), true);
+            finishLogout();
+            await until(() => page('location.pathname === "/sign-in"'));
+        } finally {
+            finishLogout = undefined;
+            identity.transitionId = transitionId;
+            await page.close();
+        }
+    });
+    if (process.env.CHATSPARK_AUTH_BROWSER === "1") return;
     const historyRuns = Number(process.env.CHATSPARK_HISTORY_RUNS ?? 5);
     assert.ok(Number.isInteger(historyRuns) && historyRuns >= 1 && historyRuns <= 5);
     if (process.env.CHATSPARK_UI_BROWSER === "1") await t.test("Settings and chat redesign across six widths", async subtest => {
@@ -869,6 +948,9 @@ test("Chromium keeps a visible message anchored while older history and a live m
     });
     if (process.env.CHATSPARK_HISTORY_BROWSER !== "1") return;
     for (let run = 1; run <= historyRuns; run++) await t.test(`history prepend ${run}/${historyRuns}`, async subtest => {
+        rejectProfile = true;
+        profileFailures = 0;
+        subtest.after(() => { rejectProfile = false; });
         socket = undefined;
         releaseOlder = undefined;
         holdOlder = true;
@@ -890,6 +972,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await page(`[...document.querySelectorAll('span,p,h3,h4')].find(el => el.textContent.trim() === "@peer").click(); true`);
         await until(() => page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("history message 100")'), 150, "Newest history visibility");
         await until(() => Boolean(socket), 150, "Loopback socket connection");
+        await until(() => profileFailures > 0, 150, "Profile refresh failed independently");
         await page(`
             window.scroller = document.querySelector("[data-virtuoso-scroller]");
             window.anchor = () => {

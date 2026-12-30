@@ -18,7 +18,7 @@ import { mapMessages } from "@/features/chat/utils/messageMapper";
 import { canDisplaySnapshot, discardOfflineSnapshot, offlineSnapshotStore, openOfflineSnapshot,
   saveOfflineSnapshot, snapshotOffline } from "@/features/chat/services/offlineSnapshot";
 import { useAuthStore } from "@/store/useAuthStore";
-import { captureSession } from "@/lib/session";
+import { captureSession, sessionStore } from "@/lib/session";
 import { MessageOutbox } from "@/features/chat/components/message-outbox";
 import { enqueueOutboxMessage, outboxStore, startOutbox } from "@/features/chat/services/outbox";
 import { createMessageSubmission, type MessageSubmission } from "@/features/chat/utils/messageSubmission";
@@ -26,6 +26,7 @@ import styles from "@/features/chat/components/chat-workspace.module.css";
 
 export default function ChatPage() {
   const { user } = useProfile();
+  const accountId = useStore(sessionStore, state => state.accountId);
   const connectivity = useStore(connectivityStore);
   const snapshot = useStore(offlineSnapshotStore);
   const lastDeliveryTarget = useRef<{ id: string; label: string } | null>(null);
@@ -51,6 +52,7 @@ export default function ChatPage() {
       viewport.removeEventListener("scroll", resize);
     };
   }, [user?._id]);
+  const workspaceReady = useRef(false);
   const synchronizationFence = useRef(connectivity.recovery !== "synchronized" || connectivity.browser === "offline");
   useEffect(() => {
     return connectivityStore.subscribe((state, previous) => {
@@ -58,6 +60,7 @@ export default function ChatPage() {
           (state.socket !== "connected" && state.recovery !== "synchronized")) synchronizationFence.current = true;
       if (state.recovery === "synchronized" && previous.recovery !== "synchronized" && state.browser !== "offline") {
         synchronizationFence.current = false;
+        workspaceReady.current = true;
       }
     });
   }, []);
@@ -89,7 +92,7 @@ export default function ChatPage() {
   const deliveryReady = connectivity.browser !== "offline" && connectivity.socket === "connected" && connectivity.recovery === "synchronized" &&
     connectivity.readyEpoch === connectivity.connectionEpoch && connectivity.readyConversation === selectedConversationId && connectivity.canSend;
 
-  const CURRENT_USER_ID = user?._id || "";
+  const CURRENT_USER_ID = accountId ?? "";
   const historyReady = connectivity.browser !== "offline" && connectivity.socket === "connected" &&
     connectivity.recovery === "synchronized" && connectivity.readyEpoch === connectivity.connectionEpoch &&
     connectivity.readyConversation === selectedConversationId;
@@ -99,7 +102,7 @@ export default function ChatPage() {
   const handleNewMessage = useCallback(() => {
     setNewMessageTrigger((prev) => prev + 1);
   }, []);
-  const { sendMessage, startTyping } = useChatSocket(selectedConversationId, user?._id, handleNewMessage);
+  const { sendMessage, startTyping } = useChatSocket(selectedConversationId, accountId ?? undefined, handleNewMessage);
 
   // 🔹 Transform messages
   const currentMessages = useMemo(() => {
@@ -286,10 +289,7 @@ export default function ChatPage() {
     );
   })();
 
-  if (!user && !privateChatPending && connectivity.recovery === "synchronized") {
-    return <div className="grid h-[100dvh] place-content-center gap-3 text-center"><p>Unable to load chat.</p><button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button></div>;
-  }
-  if (!user) {
+  if (privateChatPending && !workspaceReady.current) {
     return <div ref={workspace} className={`${styles.workspace} overflow-hidden bg-background`}>
       <div className="relative h-full"><ChatSkeleton />{recoveryPanel}</div>
     </div>;
@@ -345,7 +345,7 @@ export default function ChatPage() {
             selectedId={selectedConversationId}
             onSelect={handleSelectConversation}
             onDelete={handleDeleteChat}
-            user={user}
+            user={user ?? { name: "Account" }}
             status={statusBadge}
             newChatButton={
               <NewChatModal

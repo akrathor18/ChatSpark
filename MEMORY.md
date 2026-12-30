@@ -2,6 +2,14 @@
 
 - The public homepage uses fictional chat data. Its offline reconnection demo runs locally and is labeled unreleased pending production acceptance.
 
+## Functional regression fixes
+
+- Guest forms wait for the browser session coordinator before rendering. Verified sessions use Next.js navigation to chat or onboarding. A valid backend cookie can survive an offline logout, so middleware and server layouts lack the browser eligibility needed for a definitive guest redirect.
+- Online chat recovery uses verified account identity, acknowledged room selection, conversation list, descriptor, history and block policy. Profile and presence refresh independently. A disconnect invalidates delivery and returning to a visible tab wakes recovery. Outbox key setup remains independent of online send readiness.
+- Valid state-bound Google and GitHub callbacks use the fixed application handoff even if the shared NextAuth callback URL changes. Provider binding, backend-issued cookie and pending browser transition verification still apply. Verified sign-in and sign-up visits route to chat or onboarding. Locked protected visits route to sign-in.
+- A fresh read-only metadata check confirmed the configured message index satisfies the server gate, the outbox expiration index is present, and the topology supports transactions. The earlier missing-index observation is historical. Disposable MongoDB 8.2 verified password sign-in, bidirectional ticket-authenticated Socket.IO delivery, persisted history, same-ID retry, once-only outbox replay and retirement, and rejection before index creation.
+- Both production builds, standalone TypeScript checks, focused ESLint, 82 client checks (80 Node and two built-route checks), 42 server Node tests, one disposable MongoDB integration and 12 scoped Chromium tests passed. Chromium exercised guest and expired-session redirects, delayed logout, cross-tab isolation, and online delivery alongside failed profile and outbox-key requests and an unanswered presence request. It also verified queued replay after reconnect and measured 0.75 px history-anchor displacement. Built route tests verified real NextAuth initiation and rejection of mismatched callbacks. Successful provider exchange and handoff used fixtures. Real provider consent and deployed end-to-end acceptance remain pending.
+
 ## Application UI redesign
 
 - The refinement pass keeps the approved layout and uses hover or keyboard focus for desktop message actions, with long press and a visible action button on touch. The visual viewport sizes the chat workspace. Reconnect shows a compact panel while the existing gate masks private content. Presence respects the viewer's opt-in and the server's projected peer data.
@@ -16,22 +24,22 @@
 
 ## Online delivery and chat recovery
 
-- The migration preflight found a writable MongoDB 8.0.40 replica set, only the primary-key and conversation indexes on messages, and no duplicate string sender/client keys. Index creation awaits operator approval. Both auth forms passed a focused clean-logout render regression.
+- The migration preflight found a writable MongoDB 8.0.40 replica set, only the primary-key and conversation indexes on messages, and no duplicate string sender/client keys. Index creation awaits operator approval. Both auth forms passed a focused clean-logout render regression. Those findings preceded the current read-only index check.
 
-- A read-only check reconfirmed that the configured `chatspark.messages` collection lacks `unique_message_sender_client_id`. Every current composer submission carries a UUID, so the backend returns `MESSAGE_INDEX_UNAVAILABLE` before writing. The configured database was left untouched pending explicit approval.
+- An earlier read-only check found that the configured `chatspark.messages` collection lacks `unique_message_sender_client_id`. Every current composer submission carries a UUID, so a backend missing the index returns `MESSAGE_INDEX_UNAVAILABLE` before writing. That inspection made no database changes.
 - A disposable MongoDB 8.2 replica set verified the socket rejection before index creation, then an encrypted persisted row, canonical sender confirmation, and same-ID retry after index creation. The focused index and concurrent socket regressions also passed.
 - Delivery failures now carry safe diagnostic codes and inline feedback. Reconnect recovery masks the existing chat and private menus until authorization and synchronization complete. Initial chat authorization uses the identity-free skeleton.
 - Both builds, standalone client TypeScript, focused ESLint (zero errors, 11 existing warnings), one targeted Chromium chat run, protected-shell integration and `git diff --check` passed. Chromium verified the same draft and composer survive reconnect while masked, and measured a 0.75 px history-prepend anchor displacement. Full suites and deployment were deferred.
 
 ## Current milestone — offline production rollout preparation
 
-- Offline acceptance fixes retain the verified chat across ordinary tab switches, use canonical history to confirm ambiguous online sends, and keep transient key provisioning failures from discarding recoverable queue entries. A read-only metadata check found the configured database has the outbox TTL index but lacks the required message idempotency index. Local secret format is valid. The live key endpoint still needs an authenticated acceptance check. See `docs/OFFLINE_PROGRESS.md`.
+- Offline acceptance fixes retain the verified chat across ordinary tab switches, use canonical history to confirm ambiguous online sends, and keep transient key provisioning failures from discarding recoverable queue entries. The outbox TTL index was observed in rollout preflight. Local secret format is valid. The live key endpoint still needs an authenticated acceptance check. See `docs/OFFLINE_PROGRESS.md`.
 
 - Local `npm start` authentication can use loopback HTTP with the server-only `CHATSPARK_LOCAL_HTTP=1` opt-in and both configured URLs on loopback. Vercel continues to require HTTPS. The focused gateway and OAuth regression suites passed 20/20. See `docs/CREDENTIAL_HANDOFF_DEPLOYMENT.md` for the local launch command.
 
-- Phase 7 implementation is complete locally. Reconnect recovery hides stale live chat until current conversation list, selected descriptor, history, profile and block policy refresh; encrypted outbox replay waits for browser availability and synchronized recovery, then keeps server authorization and idempotency checks per send. Verification passed: client/server Node suites 75/75 and 42/42, both production builds, standalone client TypeScript, focused ESLint (0 errors, 3 existing warnings), Chromium session/IndexedDB/history/synchronization 14/14, protected-shell 1/1 and `git diff --check`. No deployment was performed. See `docs/OFFLINE_PROGRESS.md`.
+- Phase 7 implementation is complete locally. Reconnect recovery hides stale live chat until current conversation list, selected descriptor, history and block policy refresh; encrypted outbox replay waits for browser availability and synchronized recovery, then keeps server authorization and idempotency checks per send. Verification passed: client/server Node suites 75/75 and 42/42, both production builds, standalone client TypeScript, focused ESLint (0 errors, 3 existing warnings), Chromium session/IndexedDB/history/synchronization 14/14, protected-shell 1/1 and `git diff --check`. No deployment was performed. See `docs/OFFLINE_PROGRESS.md`.
 - Disposable Linux MongoDB 8.0.40 passed populated index creation, unchanged legacy documents and conversation summary, sender-scoped duplicate rejection, and actual outbox TTL cleanup. The earlier Windows fixture failure no longer blocks local verification.
-- Production approval, target topology and duplicate preflight, Render secret provisioning and both production indexes remain pending. See `docs/OFFLINE_PRODUCTION_ROLLOUT.md`. Production systems were untouched.
+- Production rollout acceptance and live key provisioning remain pending. See `docs/OFFLINE_PRODUCTION_ROLLOUT.md`. Production systems were untouched.
 
 ## Phase 5 private chat cache
 

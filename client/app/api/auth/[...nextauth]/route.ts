@@ -41,6 +41,9 @@ async function handler(request: NextRequest, context: Context) {
         return response;
     };
     if ((initiating || isOAuthCallback) && !uuid(attempt)) return failure();
+    const completion = isOAuthCallback ? new URL("/api/auth/complete", frontendOrigin()) : null;
+    // The provider/state binding owns this handoff even if NextAuth's shared callback URL cookie changed.
+    if (completion) request.nextUrl.searchParams.set("callbackUrl", completion.href);
     let exchangeToken: string | undefined;
     let completedToken: string | undefined;
 
@@ -92,14 +95,14 @@ async function handler(request: NextRequest, context: Context) {
             httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/", maxAge: 900,
         });
     }
-    if (!completedToken || response.status < 300 || response.status >= 400 ||
-        response.headers.get("location") !== new URL("/api/auth/complete", frontendOrigin()).href) {
+    if (!completedToken || !completion || response.status < 300 || response.status >= 400 ||
+        response.headers.get("location") !== completion.href) {
         return handoff;
     }
 
     try {
         if (!uuid(attempt)) return failure();
-        const destination = new URL("/api/auth/complete", frontendOrigin());
+        const destination = new URL(completion.href);
         destination.searchParams.set("attempt", attempt);
         handoff.headers.set("Location", destination.href);
         handoff.headers.set("Referrer-Policy", "no-referrer");

@@ -16,6 +16,7 @@ const { exchangeOAuthIdentity } = await import(moduleUrl("../app/api/auth/[...ne
 
 const base = "https://backend.example.test/api";
 const secret = "fixture-server-only-secret-long-enough";
+const transitionId = "80390f2b-2da2-4d1d-b7ba-97d7ed1c331f";
 const user = { name: "Fixture", email: "different@example.test", image: null };
 const google = { provider: "google", providerAccountId: "google_fixture_100" };
 const googleClaims = { sub: google.providerAccountId, email_verified: true, email: "fixture@example.test" };
@@ -40,7 +41,7 @@ function checkExchange(url, options, expectedIdentity) {
     assert.equal(options.redirect, "error");
     assert.equal(options.cache, "no-store");
     const identity = JSON.parse(options.body);
-    assert.deepEqual(identity, { ...expectedIdentity, emailVerified: true, name: user.name, image: user.image });
+    assert.deepEqual(identity, { ...expectedIdentity, transitionId, emailVerified: true, name: user.name, image: user.image });
     assert.ok(!options.body.includes(secret));
     return Response.json({ token: "backend-token-fixture" });
 }
@@ -49,7 +50,7 @@ test("Google exchange uses authenticated subject and verified claim email", asyn
     t.mock.method(globalThis, "fetch", async (url, options) => checkExchange(url, options, {
         provider: "google", providerAccountId: google.providerAccountId, email: googleClaims.email,
     }));
-    assert.equal(await exchangeOAuthIdentity(google, googleClaims, user, "192.0.2.1"), "backend-token-fixture");
+    assert.equal(await exchangeOAuthIdentity(google, googleClaims, user, "192.0.2.1", transitionId), "backend-token-fixture");
 });
 
 test("GitHub exchange uses matching stable ID and an explicitly verified provider email", async t => {
@@ -66,7 +67,7 @@ test("GitHub exchange uses matching stable ID and an explicitly verified provide
             provider: "github", providerAccountId: "102", email: "verified@example.test",
         });
     });
-    assert.equal(await exchangeOAuthIdentity(github, { id: 102 }, user, "192.0.2.1"), "backend-token-fixture");
+    assert.equal(await exchangeOAuthIdentity(github, { id: 102 }, user, "192.0.2.1", transitionId), "backend-token-fixture");
     assert.equal(fetchMock.mock.callCount(), 2);
 });
 
@@ -80,7 +81,7 @@ test("local production OAuth uses the opted-in loopback destination", async t =>
         assert.equal(url.href, localBase + "/auth/oauth");
         return Response.json({ token: "backend-token-fixture" });
     });
-    const exchange = () => exchangeOAuthIdentity(google, googleClaims, user, "127.0.0.1");
+    const exchange = () => exchangeOAuthIdentity(google, googleClaims, user, "127.0.0.1", transitionId);
     await assert.rejects(exchange(), /exchange is unavailable/);
     process.env.CHATSPARK_LOCAL_HTTP = "1";
     assert.equal(await exchange(), "backend-token-fixture");
@@ -92,16 +93,16 @@ test("missing config and unverified or mismatched claims never reach Render", as
         { email: "unverified@example.test", primary: true, verified: false },
     ]));
     delete process.env.OAUTH_EXCHANGE_SECRET;
-    await assert.rejects(exchangeOAuthIdentity(google, googleClaims, user, "192.0.2.1"), /exchange is unavailable/);
+    await assert.rejects(exchangeOAuthIdentity(google, googleClaims, user, "192.0.2.1", transitionId), /exchange is unavailable/);
     process.env.OAUTH_EXCHANGE_SECRET = secret;
     process.env.AUTH_BACKEND_URL = "http://insecure.example.test/api";
-    await assert.rejects(exchangeOAuthIdentity(google, googleClaims, user, "192.0.2.1"), /exchange is unavailable/);
+    await assert.rejects(exchangeOAuthIdentity(google, googleClaims, user, "192.0.2.1", transitionId), /exchange is unavailable/);
     process.env.AUTH_BACKEND_URL = base;
-    await assert.rejects(exchangeOAuthIdentity(google, { ...googleClaims, email_verified: false }, user, "192.0.2.1"), /could not be verified/);
-    await assert.rejects(exchangeOAuthIdentity(google, { ...googleClaims, sub: "other" }, user, "192.0.2.1"), /could not be verified/);
-    await assert.rejects(exchangeOAuthIdentity(github, { id: 103 }, user, "192.0.2.1"), /could not be verified/);
+    await assert.rejects(exchangeOAuthIdentity(google, { ...googleClaims, email_verified: false }, user, "192.0.2.1", transitionId), /could not be verified/);
+    await assert.rejects(exchangeOAuthIdentity(google, { ...googleClaims, sub: "other" }, user, "192.0.2.1", transitionId), /could not be verified/);
+    await assert.rejects(exchangeOAuthIdentity(github, { id: 103 }, user, "192.0.2.1", transitionId), /could not be verified/);
     assert.equal(fetchMock.mock.callCount(), 0);
-    await assert.rejects(exchangeOAuthIdentity(github, { id: 102 }, user, "192.0.2.1"), /could not be verified/);
+    await assert.rejects(exchangeOAuthIdentity(github, { id: 102 }, user, "192.0.2.1", transitionId), /could not be verified/);
     assert.equal(fetchMock.mock.callCount(), 1);
     assert.equal(fetchMock.mock.calls[0].arguments[0], "https://api.github.com/user/emails");
 });

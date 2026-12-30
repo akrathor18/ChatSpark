@@ -13,9 +13,9 @@ import { Server } from "socket.io";
 import { Conversation } from "../dist/models/conversations.model.js";
 import { ConversationMember } from "../dist/models/conversationMembers.model.js";
 import { Message, messageSubmissionIndex } from "../dist/models/message.model.js";
-import { User } from "../dist/models/user.model.js";
-import { createMessage } from "../dist/services/message.service.js";
-import { registerHandlers } from "../dist/socket/handlers.js";
+import { createMessage, getConversationMessages } from "../dist/services/message.service.js";
+import { provisionOutboxKey, retireOutboxSession } from "../dist/services/outboxSession.service.js";
+import { issueSocketTicket } from "../dist/services/socketTicket.service.js";
 
 const { io: connectSocket } = createRequire(new URL("../../client/package.json", import.meta.url))("socket.io-client");
 
@@ -41,8 +41,15 @@ test("a disposable MongoDB replica set serializes keyed sends and rolls back a f
     const closed = new Promise(resolveClose => child.once("close", resolveClose));
     const adminClient = new mongo.MongoClient(uri, { serverSelectionTimeoutMS: 300 });
     let stage = "start";
+    let io;
+    const disconnects = [];
     t.after(async () => {
-        await mongoose.disconnect();
+        try {
+            await io?.close();
+            await Promise.all(disconnects);
+        } finally {
+            await mongoose.disconnect();
+        }
         await adminClient.close();
         if (stage !== "complete") {
             const log = await readFile(logPath, "utf8").catch(() => "");
@@ -99,8 +106,25 @@ test("a disposable MongoDB replica set serializes keyed sends and rolls back a f
     process.env.MESSAGE_ENCRYPTION_KEY = "24".repeat(32);
 
     stage = "seed test records";
-    const [sender, recipient, conversationId] = Array.from({ length: 3 }, () => new Types.ObjectId());
-    await User.collection.insertMany([{ _id: sender, blockedUsers: [] }, { _id: recipient, blockedUsers: [] }]);
+    process.env.JWT_SECRET = "disposable-fixture-signing-secret";
+    process.env.CLIENT_URL = "http://127.0.0.1";
+    const { loginUser, registerUser } = await import("../dist/services/auth.service.js");
+    const { verifyToken } = await import("../dist/utils/jwt.js");
+    const { initSocket } = await import("../dist/socket/index.js");
+    const password = "Local-fixture-password-123";
+    async function login(label) {
+        const email = label + "@example.test";
+        await registerUser(email, password, label, crypto.randomUUID());
+        const transitionId = crypto.randomUUID();
+        const { user, token } = await loginUser(email, password, transitionId);
+        const claims = verifyToken(token);
+        assert.equal(claims.id, String(user._id));
+        assert.equal(claims.transitionId, transitionId);
+        return { id: user._id, accountId: claims.id, issuance: claims.jti, transitionId, expiresAt: claims.exp * 1000 };
+    }
+    const [first, second] = await Promise.all([login("sender"), login("recipient")]);
+    const { id: sender } = first, { id: recipient } = second;
+    const conversationId = new Types.ObjectId();
     await Conversation.collection.insertOne({
         _id: conversationId, deletedFor: [{ user: recipient, deletedAt: new Date() }],
     });
@@ -110,16 +134,32 @@ test("a disposable MongoDB replica set serializes keyed sends and rolls back a f
         clientMessageId: crypto.randomUUID(),
     };
     await Message.createCollection();
-    const io = new Server(0, { transports: ["websocket"] });
-    t.after(() => io.close());
-    io.on("connection", socket => {
-        socket.data.userId = String(sender);
-        socket.data.sessionExpiresAt = Date.now() + 60_000;
-        registerHandlers(io, socket);
+    io = new Server(0, { transports: ["websocket"] });
+    initSocket(io);
+    io.on("connection", client => {
+        // Socket.IO closes the transport before asynchronous disconnect listeners finish writing.
+        const listeners = client.listeners("disconnect");
+        const done = Promise.withResolvers();
+        disconnects.push(done.promise);
+        client.removeAllListeners("disconnect");
+        client.once("disconnect", (...args) => {
+            Promise.all(listeners.map(listener => listener.apply(client, args))).then(done.resolve, done.reject);
+        });
     });
-    const socket = connectSocket("http://127.0.0.1:" + io.httpServer.address().port, { transports: ["websocket"] });
-    t.after(() => socket.disconnect());
-    await once(socket, "connect", { signal: AbortSignal.timeout(5000) });
+    async function openSocket(account) {
+        const origin = process.env.CLIENT_URL;
+        const ticket = await issueSocketTicket(String(account.id), account.expiresAt, origin);
+        const socket = connectSocket("http://127.0.0.1:" + io.httpServer.address().port, {
+            autoConnect: false, transports: ["websocket"], extraHeaders: { Origin: origin }, auth: { ticket },
+        });
+        t.after(() => socket.disconnect());
+        const connected = once(socket, "connect", { signal: AbortSignal.timeout(5000) });
+        socket.connect();
+        await connected;
+        assert.deepEqual(await socket.timeout(3000).emitWithAck("register_user"), { ok: true });
+        return socket;
+    }
+    const socket = await openSocket(first);
     async function send(event, payload) {
         const response = once(socket, event, { signal: AbortSignal.timeout(5000) });
         socket.emit("send_message", { ...payload, tempId: "fixture-send" });
@@ -162,14 +202,38 @@ test("a disposable MongoDB replica set serializes keyed sends and rolls back a f
 
     stage = "confirm a persisted socket send";
     const socketSubmission = { ...submission, clientMessageId: crypto.randomUUID() };
+    const peerSocket = await openSocket(second);
+    for (const client of [socket, peerSocket]) {
+        assert.deepEqual(await client.timeout(3000).emitWithAck("set_active_conversation", { conversationId: String(conversationId) }),
+            { ok: true, conversationId: String(conversationId), canSend: true });
+    }
+    const receivedByPeer = once(peerSocket, "receive_message", { signal: AbortSignal.timeout(5000) });
     const confirmed = await send("receive_message", socketSubmission);
+    assert.equal((await receivedByPeer)[0]._id, confirmed._id);
+    assert.equal(String((await Conversation.findById(conversationId)).lastMessageId), confirmed._id);
+    const receivedBySender = once(socket, "receive_message", { signal: AbortSignal.timeout(5000) });
+    peerSocket.emit("send_message", { ...socketSubmission, clientMessageId: crypto.randomUUID(), content: "fixture reply" });
+    assert.equal((await receivedBySender)[0].content, "fixture reply");
+    const history = await getConversationMessages(String(conversationId), String(recipient));
+    assert.ok(history.some(row => String(row._id) === confirmed._id && row.content === socketSubmission.content));
     const persisted = await Message.findOne({ clientMessageId: socketSubmission.clientMessageId }).lean();
     assert.equal(confirmed._id, String(persisted._id));
     assert.equal(confirmed.tempId, "fixture-send");
     assert.equal(confirmed.content, socketSubmission.content);
     assert.notEqual(persisted.content, socketSubmission.content);
-    assert.equal(String((await Conversation.findById(conversationId)).lastMessageId), confirmed._id);
     assert.equal((await send("message_confirmed", socketSubmission))._id, confirmed._id);
     assert.equal(await Message.countDocuments({ clientMessageId: socketSubmission.clientMessageId }), 1);
+    stage = "persist replay once for a provisioned outbox";
+    process.env.OUTBOX_KEY_SECRET = "42".repeat(32);
+    await provisionOutboxKey(first);
+    const replay = { ...submission, outbox: first, clientMessageId: crypto.randomUUID() };
+    const firstReplay = await createMessage(replay);
+    const secondReplay = await createMessage(replay);
+    assert.equal(firstReplay.duplicate, false);
+    assert.equal(secondReplay.duplicate, true);
+    assert.equal(secondReplay.message.id, firstReplay.message.id);
+    assert.equal(await Message.countDocuments({ clientMessageId: replay.clientMessageId }), 1);
+    await retireOutboxSession(first);
+    await assert.rejects(createMessage(replay), { statusCode: 403, code: "OUTBOX_SESSION_UNAVAILABLE" });
     stage = "complete";
 });

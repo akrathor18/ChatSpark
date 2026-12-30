@@ -120,12 +120,11 @@ export function getSocket(scope = captureSession()) {
         const promise = (async () => {
             const reply = await acknowledgeRoom(socket, scope!, "register_user");
             if (!reply.ok) throw Object.assign(Error("Personal registration unavailable"), { retryAfterMs: reply.retryAfterMs });
-            try {
-                const snapshot = await acknowledgeRoom(socket, scope!, "get_online_users");
+            void acknowledgeRoom(socket, scope!, "get_online_users").then(snapshot => {
                 if (snapshot.ok && Array.isArray(snapshot.users) && snapshot.users.every(id => typeof id === "string")) {
                     for (const listener of socket.listeners("online_users")) listener(snapshot.users);
                 }
-            } catch { /* Presence is optional. */ }
+            }).catch(() => {});
         })();
         registration = { epoch, promise };
         void promise.catch(() => { if (registration?.promise === promise) registration = undefined; });
@@ -163,7 +162,7 @@ export function getSocket(scope = captureSession()) {
         },
     });
     const wake = () => {
-        if (!isCurrentSession(scope)) return;
+        if (!isCurrentSession(scope) || document.hidden) return;
         const returningOnline = connectivityStore.getState().browser === "offline" && navigator.onLine !== false;
         connectivityStore.setState({
             browser: navigator.onLine === false ? "offline" : "available", networkObservedAt: Date.now(),
@@ -193,7 +192,7 @@ export function getSocket(scope = captureSession()) {
         discardBuffers(socket);
         updateSocket("disconnected");
         registration = undefined;
-        connectivityStore.setState({ readyEpoch: -1, readyConversation: null, canSend: false });
+        connectivityStore.setState({ recovery: "pending", readyEpoch: -1, readyConversation: null, canSend: false });
         recovery?.transportChanged();
         scheduler.disconnected();
     });
@@ -221,6 +220,7 @@ export function getSocket(scope = captureSession()) {
         if (started || !isCurrentSession(scope)) return;
         started = true;
         for (const event of ["online", "offline", "focus"]) window.addEventListener(event, wake);
+        document.addEventListener("visibilitychange", wake);
         wake();
     } };
     setSocketDisposer(() => {
@@ -228,6 +228,7 @@ export function getSocket(scope = captureSession()) {
         owned = undefined;
         scheduler.dispose();
         for (const event of ["online", "offline", "focus"]) window.removeEventListener(event, wake);
+        document.removeEventListener("visibilitychange", wake);
         socket.removeAllListeners();
         socket.disconnect();
         discardBuffers(socket);

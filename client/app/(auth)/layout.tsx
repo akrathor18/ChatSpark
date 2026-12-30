@@ -2,12 +2,30 @@
 
 import { Sparkles } from "lucide-react"
 import Link from "next/link"
+import { usePathname, useRouter } from "next/navigation"
+import { useEffect } from "react"
+import { useStore } from "zustand"
+import { sessionStore } from "@/lib/session"
 
 export default function AuthLayout({
     children,
 }: {
     children: React.ReactNode
 }) {
+
+    const path = usePathname()
+    const router = useRouter()
+    const status = useStore(sessionStore, state => state.status)
+    const onboarded = useStore(sessionStore, state => state.onboarded)
+    const generation = useStore(sessionStore, state => state.generation)
+    const guestOnly = path === "/sign-in" || path === "/sign-up"
+    const destination = guestOnly && status === "active" ? (onboarded ? "/chat" : "/onboarding") : null
+
+    useEffect(() => {
+        if (destination) router.replace(destination)
+    }, [destination, router])
+
+    if (guestOnly && (generation === 0 || status === "verifying" || destination)) return null
 
     return (
         <div className="flex min-h-[100dvh] flex-col bg-background">

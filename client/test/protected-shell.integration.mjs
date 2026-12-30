@@ -31,5 +31,38 @@ test("built protected HTML and prefetched RSC contain only the neutral shell", a
         assert.match(rsc.headers.get("content-type"), /text\/x-component/);
         assert.doesNotMatch(await rsc.text(), /"accountId":|"isOnboarded":|"issuance":|123456789012345678901234|fixture\.eyJ/);
     }
+    await t.test("Google and GitHub initialize bound redirects and reject mismatched callbacks", async () => {
+        process.env.NEXTAUTH_URL = origin;
+        process.env.AUTH_BACKEND_URL = "http://127.0.0.1:1/api";
+        process.env.CHATSPARK_LOCAL_HTTP = "1";
+        process.env.GOOGLE_ID = "fixture-google";
+        process.env.GOOGLE_SECRET = "fixture-google-secret";
+        process.env.GITHUB_ID = "fixture-github";
+        process.env.GITHUB_SECRET = "fixture-github-secret";
+        process.env.NEXTAUTH_SECRET = "fixture-nextauth-signing-secret";
+        const cookies = response => response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+        for (const [provider, providerOrigin] of [["google", "https://accounts.google.com"], ["github", "https://github.com"]]) {
+            const csrf = await fetch(origin + "/api/auth/csrf");
+            const { csrfToken } = await csrf.json();
+            const signIn = await fetch(origin + "/api/auth/signin/" + provider, {
+                method: "POST", redirect: "error", headers: { cookie: cookies(csrf) },
+                body: new URLSearchParams({ csrfToken, json: "true", callbackUrl: "/api/auth/complete", transitionId: crypto.randomUUID() }),
+            });
+            assert.equal(signIn.status, 200);
+            const authorization = new URL((await signIn.json()).url);
+            assert.equal(authorization.origin, providerOrigin);
+            assert.ok(authorization.searchParams.get("state"));
+            assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+            for (const name of ["next-auth.state", "next-auth.pkce.code_verifier", "__Host-chatspark-oauth"]) {
+                assert.ok(signIn.headers.getSetCookie().some(value => value.startsWith(name + "=")));
+            }
+            const callback = await fetch(origin + "/api/auth/callback/" + provider + "?state=mismatch", {
+                redirect: "manual", headers: { cookie: cookies(signIn) },
+            });
+            assert.equal(new URL(callback.headers.get("location"), origin).pathname, "/sign-in");
+            assert.ok(!callback.headers.getSetCookie().some(value => value.startsWith("__Host-chatspark-session=")));
+        }
+    });
+
 });
 

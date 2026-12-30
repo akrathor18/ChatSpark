@@ -36,6 +36,7 @@ export function createChatRecovery(options: Options) {
     let dirty = false;
     let applyingBlocks = false;
     let transportKey: string | undefined;
+    let profileRefresh: AbortController | undefined;
     const chat = () => useConversationStore.getState();
     const history = () => useMessageStore.getState();
     const live = () => !disposed && isCurrentSession(scope) && options.eligible();
@@ -55,12 +56,11 @@ export function createChatRecovery(options: Options) {
         if (chat().selectedConversationId === id) chat().setSelectedConversationId(null);
     }
     async function readDomains(id: string | null, signal: AbortSignal, owns: () => boolean) {
-        const profileBefore = useProfileStore.getState().user;
         const blocksBefore = chat().blockedByMe;
         const results = await Promise.allSettled([
             chat().recoverConversations(signal),
             id ? history().recoverHistory(id, signal) : Promise.resolve(),
-            getProfile(signal), getBlockedUsers(signal),
+            getBlockedUsers(signal),
         ]);
         if (!owns()) throw Error("Recovery cancelled");
         for (let index = 0; index < results.length; index++) {
@@ -70,13 +70,9 @@ export function createChatRecovery(options: Options) {
                 throw result.reason;
             }
         }
-        const profile = (results[2] as PromiseFulfilledResult<any>).value;
-        const blocks = (results[3] as PromiseFulfilledResult<any>).value;
-        if (profile?._id !== scope.accountId || !Array.isArray(blocks) || blocks.some(row => typeof row?._id !== "string")) {
-            throw Error("Invalid recovery profile or block list");
-        }
-        if (profileBefore !== useProfileStore.getState().user || blocksBefore !== chat().blockedByMe) throw Error("Profile or block policy changed during recovery");
-        useProfileStore.getState().setUser(profile);
+        const blocks = (results[2] as PromiseFulfilledResult<Awaited<ReturnType<typeof getBlockedUsers>>>).value;
+        if (!Array.isArray(blocks) || blocks.some(row => typeof row?._id !== "string")) throw Error("Invalid recovery block list");
+        if (blocksBefore !== chat().blockedByMe) throw Error("Block policy changed during recovery");
         applyingBlocks = true;
         useConversationStore.setState({ blockedByMe: blocks.map(row => row._id) });
         applyingBlocks = false;
@@ -179,6 +175,16 @@ export function createChatRecovery(options: Options) {
         const key = `${connectivityStore.getState().connectionEpoch}:${options.connected()}`;
         if (key === transportKey) return;
         transportKey = key; available = true; restart();
+        profileRefresh?.abort();
+        const controller = profileRefresh = new AbortController();
+        const profileBefore = useProfileStore.getState().user;
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+        void getProfile(signal).then((profile: unknown) => {
+            if (profileRefresh === controller && !signal.aborted && live() &&
+                profile && typeof profile === "object" && "_id" in profile && profile._id === scope.accountId && useProfileStore.getState().user === profileBefore) {
+                useProfileStore.getState().setUser(profile);
+            }
+        }).catch(() => {});
     }
     function wake() {
         if (!live() || !available || active || timer || connectivityStore.getState().recovery === "synchronized") return;
@@ -186,7 +192,7 @@ export function createChatRecovery(options: Options) {
         run();
     }
     function dispose() {
-        disposed = true; cancel(); unsubscribe();
+        disposed = true; profileRefresh?.abort(); cancel(); unsubscribe();
         scope.signal.removeEventListener("abort", dispose);
     }
     scope.signal.addEventListener("abort", dispose, { once: true });

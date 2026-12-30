@@ -76,7 +76,9 @@ globalThis.fixtureNextAuth = options => async request => {
     const claims = await options.callbacks.jwt({ token: { backendToken: "legacy" }, account, user });
     assert.ok(!Object.hasOwn(claims, "backendToken"));
     return new Response(null, { status: 302, headers: {
-        Location: app + (name === "foreign" ? "/unapproved" : "/api/auth/complete"),
+        Location: name === "foreign" ? app + "/unapproved" : new URL(
+            request.nextUrl.searchParams.get("callbackUrl") ?? request.cookies.get("next-auth.callback-url")?.value ?? "/", app,
+        ).href,
         "Set-Cookie": "next-auth.session-token=fixture; HttpOnly; Path=/",
     } });
 };
@@ -267,7 +269,9 @@ test("OAuth callback credentials are request-local and issued only on the fixed 
     }), { params: Promise.resolve({ nextauth: ["callback", "google"] }) });
     assert.equal(replay.cookies.get(applicationCookieName()), undefined);
     const call = name => oauthCallback(
-        new NextRequest(app + "/api/auth/callback/google?state=fixture-state&fixture=" + name, { headers: { cookie: "chatspark-oauth-dev=" + binding.value } }),
+        new NextRequest(app + "/api/auth/callback/google?state=fixture-state&callbackUrl=/&fixture=" + name, {
+            headers: { cookie: "chatspark-oauth-dev=" + binding.value + "; next-auth.callback-url=" + app + "/sign-in" },
+        }),
         { params: Promise.resolve({ nextauth: ["callback", "google"] }) },
     );
     const responses = await Promise.all([call("first"), call("second"), call("denied"), call("foreign")]);

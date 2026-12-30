@@ -14,5 +14,5 @@ export default function OAuthReturn() {
         });
         return () => { current = false; };
     }, []);
-    return failed ? <p>Sign-in could not be confirmed. <Link href="/sign-in">Sign in again</Link></p> : <p>Verifying sign-in?</p>;
+    return failed ? <p>Sign-in could not be confirmed. <Link href="/sign-in">Sign in again</Link></p> : null;
 }
