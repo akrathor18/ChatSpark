@@ -106,3 +106,58 @@ The clean Phase 2B chat manifest measured 1,226,292 raw and 362,721 gzip JavaScr
 Suggested commit message
 
 `perf(chat): scope Zustand subscriptions to active chat state`
+
+## Phase 2C — Read receipts
+
+PERF-04. Baseline revision `bfd5c21e2ffa92450bdcf4c1c89d6cf91a0cd061` had a clean worktree. Each receipt ID previously traversed the conversation's loaded messages and notified subscribers separately. The socket handler retrieved and hydrated the matching message documents and fetched a broader privacy projection for uncached users.
+
+- `client/features/chat/hooks/useChatSocket.ts` dispatches one batch after its session check. `client/features/chat/store/useMessageStore.ts` deduplicates IDs, records receipts for crossing history reads and scans loaded rows once. It preserves unaffected references and skips publication if every matching row is already read or absent.
+- `server/src/socket/handlers.ts` uses lean receipt queries with `_id` and `senderId`, and requests only `privacySettings.readReceipts` for uncached users. Membership, the reciprocity predicate, ID-only payloads and routing retain their existing behavior. The sender's personal room covers that account's devices, while the reader receives the echo on the requesting socket. The sidebar unread count still follows the separate REST read-marker path.
+- `client/test/api-error.test.mjs`, `client/test/browser-session.integration.mjs` and `server/test/conversationAuthorization.test.mjs` add focused measurement and regression coverage. `docs/SOCKET_EVENTS.md`, `CHANGELOG.md` and `MEMORY.md` record the behavior and results.
+
+### Before and after
+
+The Node client workload applied each batch to 101 loaded rows with another conversation present. Durations are medians of 25 samples per size with fresh unread fixture rows. The baseline uses the original loop over `updateMessage`; the optimized fixture calls the same batch operation as the socket listener.
+
+| Receipt IDs | Message store updates | Message-array traversals | Median store processing, ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 → 1 | 1 → 1 | 0.345 → 0.468 |
+| 10 | 10 → 1 | 10 → 1 | 1.545 → 0.588 |
+| 50 | 50 → 1 | 50 → 1 | 8.345 → 0.725 |
+| 100 | 100 → 1 | 100 → 1 | 20.772 → 0.938 |
+
+Conversation-store updates and conversation-array traversals were zero in both versions. The batch reduced measured store processing at 10, 50 and 100 IDs. The single-ID sample showed no improvement. Reordered duplicates and absent IDs left store references unchanged.
+
+The server workload ran the actual socket handler and Mongoose query construction with mocked MongoDB collection I/O. Each uncached single-sender batch issued seven operations in both versions: membership lookup, conversation lookup, two preferences lookups, member list, message query and status update. The baseline message query excluded only `submissionFingerprint`; the optimized query explicitly includes two fields, `_id` and `senderId`. The uncached preference projection narrowed from `privacySettings` to `privacySettings.readReceipts` with MongoDB's default `_id`. These are the observed query options, not measured database wire bytes.
+
+| Receipt IDs | MongoDB collection calls | JSON bytes per receipt payload | Mocked handler duration, ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 7 → 7 | 125 → 125 | 144.05 → 26.89 |
+| 10 | 7 → 7 | 368 → 368 | 44.48 → 17.07 |
+| 50 | 7 → 7 | 1,448 → 1,448 | 168.86 → 51.60 |
+| 100 | 7 → 7 | 2,798 → 2,798 | 211.87 → 45.97 |
+
+Payload sizes exclude Socket.IO framing. Each test sent the same JSON to the sender room and reader socket. Single mocked-handler samples include query construction and fixture overhead under variable host load. They do not establish MongoDB or hosted latency improvements.
+
+The Chromium fixture loaded two history pages, then sent each batch and repeated it after the first commit settled. The fixture-only DevTools hook counted React root commits during a 250 ms settling window. Browser times include loopback delivery, DOM work and test polling.
+
+| Receipt IDs | First notification commits | Duplicate notification commits | First visible receipt, ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 3 → 3 | 2 → 0 | 104 → 54 |
+| 10 | 3 → 3 | 2 → 0 | 58 → 49 |
+| 50 | 3 → 3 | 2 → 0 | 100 → 91 |
+| 100 | 3 → 3 | 2 → 0 | 93 → 124 |
+
+Each browser run passed all four sizes. First-notification commit counts were already batched by React. Duplicate notifications stopped producing commits. The single-run browser timings varied by scenario and do not establish an interaction speedup.
+
+To repeat the receipt browser fixture from `client/`, set `CHROME_PATH` and `CHATSPARK_RECEIPT_BROWSER=1`, then run `node --test-name-pattern="Chromium keeps" test/browser-session.integration.mjs` against the production build.
+
+### Focused verification and limits
+
+Client and server production builds, standalone client TypeScript, focused client ESLint, fixture syntax and `git diff --check` passed. The focused client and server Node runs passed 8/8 checks each. The server run reported existing warnings for Mongoose's deprecated `new` option in other query paths. Chromium passed 5/5 receipt checks on each build and 13/13 optimized chat, history, offline and cross-tab checks. The history anchor moved 0.25 px within the existing strict 8 px limit. The built protected-shell checks passed 2/2.
+
+The fixtures exercised reciprocal opt-outs, membership, the existing block and deletion behavior, sender-room delivery and reader echo, duplicate and reordered IDs, active history races, session replacement and logout, unread counts, and offline recovery. Full suites, live MongoDB and hosted performance were deferred. The results support batching each delivered client event and narrowing its server query. Any future inter-event coalescing or chunking needs separate evidence from repeated notifications and higher-volume workloads.
+
+Suggested commit message
+
+`perf(chat): batch read receipts and narrow receipt queries`

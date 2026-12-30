@@ -250,7 +250,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
       const conversationId = conversation._id.toString();
 
       // Reciprocity: If reader has read receipts off, don't update anything
-      const reader = onlineUsers.get(userId) ?? await User.findById(userId).select("privacySettings");
+      const reader = onlineUsers.get(userId) ?? await User.findById(userId).select("privacySettings.readReceipts").lean();
       if (!reader) return;
       const readerHasReceipts = "readReceipts" in reader
         ? reader.readReceipts
@@ -266,7 +266,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
         conversationId,
         senderId: { $in: [...memberIds] },
         status: { $ne: "read" }
-      });
+      }).select("_id senderId").lean();
 
       if (messages.length > 0) {
         // Group messages by sender and check their privacy settings
@@ -280,7 +280,7 @@ export const registerHandlers = (io: Server, socket: Socket) => {
           if (onlineSender) {
             senderHasReceipts = onlineSender.readReceipts;
           } else {
-            const senderUser = await User.findById(senderId).select("privacySettings");
+            const senderUser = await User.findById(senderId).select("privacySettings.readReceipts").lean();
             senderHasReceipts = senderUser?.privacySettings?.readReceipts !== false;
           }
 

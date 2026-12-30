@@ -42,6 +42,8 @@ A socket belongs to a single client session generation. Its authentication ticke
 | `chatRestored` | Server → Client | `{ conversationId }` after sending a message restores a conversation soft-deleted by one or more users. |
 | `rate_limited` | Server → Client | `{ event, retryAfter }`; `send_message` also includes `tempId`. |
 
+Each `messages_read` notification can update matching message rows once. Duplicate and unloaded IDs leave the visible state alone. The REST read marker updates the member's `lastReadAt` and drives the sidebar unread count.
+
 ## Client listeners in `useChatSocket`
 
 The client hook listens for:

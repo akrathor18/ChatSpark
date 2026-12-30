@@ -20,6 +20,7 @@ interface MessageState {
     fetchOlderMessages: (conversationId: string) => Promise<void>;
     addMessage: (msg: any, confirmationOnly?: boolean) => boolean;
     updateMessage: (conversationId: string, messageId: string, updates: any) => void;
+    markMessagesRead: (conversationId: string, messageIds: readonly string[]) => void;
     removeMessage: (conversationId: string, messageId: string) => void;
     confirmRemoval: (conversationId: string, messageId: string) => void;
     markAsUnsent: (conversationId: string, messageId: string, scope?: SessionScope | null) => void;
@@ -369,6 +370,27 @@ export const useMessageStore = create<MessageState>((set, get) => {
                     }
                 };
             }),
+
+        markMessagesRead: (conversationId, messageIds) => {
+            if (!conversationId || !messageIds.length) return;
+            const ids = new Set(messageIds.filter(id => typeof id === "string" && id.length > 0));
+            if (!ids.size) return;
+            for (const id of ids) {
+                observe(conversationId, id, { patch: { status: "read" } });
+            }
+            set(state => {
+                const rows = state.messages[conversationId];
+                if (!rows?.length) return state;
+                let changed = false;
+                const updated = rows.map(row => {
+                    const id = row._id?.toString() || row.id?.toString() || row.tempId;
+                    if (row.status === "read" || (!ids.has(id) && !ids.has(row.tempId))) return row;
+                    changed = true;
+                    return redactWithdrawn({ ...row, status: "read" }, conversationId);
+                });
+                return changed ? { messages: { ...state.messages, [conversationId]: updated } } : state;
+            });
+        },
 
         removeMessage: (conversationIdInput, messageId) =>
             set((state) => {

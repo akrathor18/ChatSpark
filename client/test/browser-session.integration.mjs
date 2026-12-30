@@ -457,7 +457,7 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
 
 test("Chromium keeps a visible message anchored while older history and a live message arrive", {
     timeout: 900000,
-    skip: process.env.CHATSPARK_AUTH_BROWSER !== "1" && process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1" && process.env.CHATSPARK_BUNDLE_BROWSER !== "1" && process.env.CHATSPARK_STORE_BROWSER !== "1",
+    skip: process.env.CHATSPARK_AUTH_BROWSER !== "1" && process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1" && process.env.CHATSPARK_BUNDLE_BROWSER !== "1" && process.env.CHATSPARK_STORE_BROWSER !== "1" && process.env.CHATSPARK_RECEIPT_BROWSER !== "1",
 }, async t => {
     process.env.NODE_ENV = "production";
     const { default: next } = await import("next");
@@ -475,7 +475,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
     const identity = { accountId, transitionId, issuance: crypto.randomUUID(), isOnboarded: true,
         expiresAt: Date.now() + 2 * 24 * 60 * 60 * 1000 };
     const createdAt = "2026-12-14T09:15:30.123Z";
-    const row = n => ({ _id: n.toString(16).padStart(24, "0"), senderId: peerId, conversationId,
+    const receiptFixture = process.env.CHATSPARK_RECEIPT_BROWSER === "1";
+    const row = n => ({ _id: n.toString(16).padStart(24, "0"), senderId: receiptFixture ? accountId : peerId, conversationId,
         createdAt, replyTo: n === 100 ? { _id: (99).toString(16).padStart(24, "0"),
             content: "history message 99", isUnsent: false } : null, status: "sent", content: "history message " + n });
     const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i));
@@ -698,6 +699,48 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const nativeFetch = window.fetch.bind(window);
         window.fetch = (input, ...args) => nativeFetch(typeof input === "string" ? redirectSocket(input) : input, ...args);
     `;
+    if (receiptFixture) {
+        for (const size of [1, 10, 50, 100]) await t.test(`receipt batch ${size}`, async () => {
+            const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {
+                init: init + `
+                    window.receiptCommits = 0;
+                    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+                        supportsFiber: true, inject: () => 1,
+                        onCommitFiberRoot: () => { window.receiptCommits++; }
+                    };
+                `,
+                ready: 'document.body?.innerText.includes("@peer")',
+                cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
+            });
+            try {
+                await page.viewport(1280, 820);
+                await page(`document.querySelector('[data-conversation="${conversationId}"]').click(); true`);
+                const scroller = "document.querySelector('[data-virtuoso-scroller]')";
+                await until(() => page(`${scroller}?.innerText.includes("history message 100")`));
+                await until(() => page(`${scroller}.scrollTop = 0; Boolean(document.querySelector('[data-message-id="${row(1)._id}"]'))`), 150, "Older page loaded");
+                await page(`${scroller}.scrollTop = ${scroller}.scrollHeight; true`);
+                const visible = `document.querySelector('[data-message-id="${row(100)._id}"]')`;
+                await until(() => page(`Boolean(${visible}?.querySelector('[aria-label="Sent"]'))`));
+                await delay(250);
+                const before = await page("window.receiptCommits");
+                assert.ok(before > 0, "React commit observer active");
+                const receipt = { conversationId, readerId: peerId, messageIds: rows(101 - size, 100).map(row => row._id) };
+                for (const duplicate of [false, true]) {
+                    const previous = await page("window.receiptCommits");
+                    const started = performance.now();
+                    socket.emit("messages_read", receipt);
+                    await until(() => page(`Boolean(${visible}?.querySelector('[aria-label="Read"]'))`));
+                    const observedMs = duplicate ? null : Math.round(performance.now() - started);
+                    await delay(250);
+                    console.log("RECEIPT BROWSER", JSON.stringify({ size, duplicate,
+                        commits: await page("window.receiptCommits") - previous, observedMs }));
+                }
+            } finally {
+                await page.close();
+            }
+        });
+        return;
+    }
     if (process.env.CHATSPARK_BUNDLE_BROWSER === "1") {
         const origin = "http://127.0.0.1:" + server.address().port;
         const cookie = { name: "__Host-chatspark-session", value: "fixture-only" };

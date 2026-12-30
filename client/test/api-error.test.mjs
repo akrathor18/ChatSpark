@@ -517,6 +517,75 @@ const historyPage = (rows, hasMore = false) => ({
 });
 const historyRows = (start, end) => Array.from({ length: end - start + 1 }, (_, index) => historyRow(start + index));
 const getHistory = () => useMessageStore.getState();
+
+test("read receipt workload counts store updates and message traversals", () => {
+    const idFor = n => n.toString(16).padStart(24, "0");
+    const samples = 25;
+    for (const size of [1, 10, 50, 100]) {
+        const ids = Array.from({ length: size }, (_, i) => idFor(i + 1));
+        const durations = [];
+        let updates = 0;
+        let traversals = 0;
+        let conversationUpdates = 0;
+        const stopMessages = useMessageStore.subscribe(() => updates++);
+        const stopConversations = useConversationStore.subscribe(() => conversationUpdates++);
+        try {
+            for (let sample = 0; sample < samples; sample++) {
+                const rows = Array.from({ length: 101 }, (_, i) => ({ _id: idFor(i + 1), status: "sent" }));
+                // Count each full message-array map, including maps on replacement arrays.
+                class MeasuredRows extends Array {
+                    map(callback) { traversals++; return super.map(callback); }
+                }
+                const unrelated = [{ _id: idFor(102), status: "sent" }];
+                useMessageStore.setState({ messages: { A: MeasuredRows.from(rows), B: unrelated } });
+                updates--;
+                const store = getHistory();
+                const start = performance.now();
+                store.markMessagesRead("A", ids);
+                durations.push(performance.now() - start);
+                assert.deepEqual(Array.from(getHistory().messages.A.slice(0, size), row => row.status), Array(size).fill("read"));
+                assert.equal(getHistory().messages.A[100], rows[100]);
+                assert.equal(getHistory().messages.B, unrelated);
+            }
+        } finally {
+            stopMessages();
+            stopConversations();
+        }
+        assert.equal(updates, samples);
+        assert.equal(traversals, samples);
+        assert.equal(conversationUpdates, 0);
+        durations.sort((a, b) => a - b);
+        console.log("RECEIPT CLIENT", JSON.stringify({ size, messageUpdates: updates / samples,
+            messageTraversals: traversals / samples, conversationUpdates, conversationTraversals: 0,
+            medianMs: durations[Math.floor(samples / 2)] }));
+    }
+});
+
+test("read receipt batches preserve monotonic status and do not restore hidden or retired rows", () => {
+    selectHistory("A");
+    const rows = historyRows(1, 4).map(row => ({ ...row, status: "sent" }));
+    const other = historyRow(5, { conversationId: "B", status: "sent" });
+    useMessageStore.setState({ messages: { A: rows, B: [other] } });
+    getHistory().markAsUnsent("A", historyId(2));
+    getHistory().confirmRemoval("A", historyId(3));
+    selectHistory("B");
+    const before = getHistory().messages;
+    getHistory().markMessagesRead("A", [historyId(1), historyId(2), historyId(3), historyId(1)]);
+    const after = getHistory().messages;
+    assert.equal(after.A[0].status, "read");
+    assert.equal(after.A[1].content, "");
+    assert.equal(after.A[1].isUnsent, true);
+    assert.equal(after.A.some(row => row._id === historyId(3)), false);
+    assert.equal(after.A[2], before.A[2]);
+    assert.equal(after.B, before.B);
+    getHistory().markMessagesRead("A", [historyId(2), historyId(1), historyId(3)]);
+    assert.equal(getHistory().messages, after);
+    getHistory().updateMessage("A", historyId(1), { status: "sent" });
+    assert.equal(getHistory().messages.A[0].status, "read");
+    terminateSession();
+    getHistory().markMessagesRead("A", [historyId(1)]);
+    assert.deepEqual(getHistory().messages, {});
+});
 const selectHistory = id => useConversationStore.setState({ selectedConversationId: id });
 const historyResponse = (data, config) => ({ data, config, status: 200, headers: new AxiosHeaders() });
 const mockHistoryAdapter = (t, impl) => (api.defaults.adapter = t.mock.fn(impl));
@@ -637,7 +706,7 @@ test("cursor pagination merges current live state, observations and optimistic c
     getHistory().addMessage(historyRow(165, { tempId: "confirmed" }));
     getHistory().addMessage(historyRow(65, { content: "known live revision" }));
     getHistory().updateMessage("A", historyId(52), { content: "edited", isEdited: true });
-    getHistory().updateMessage("A", historyId(53), { status: "read" });
+    getHistory().markMessagesRead("A", [historyId(53), historyId(54), historyId(55)]);
     getHistory().markAsUnsent("A", historyId(54));
     getHistory().removeMessage("A", historyId(55));
     const start = getHistory().history.A.firstItemIndex;

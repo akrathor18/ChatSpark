@@ -318,6 +318,73 @@ function socketFixture() {
   return { connect, emitted, sockets };
 }
 
+test("read receipt workload keeps the wire payload and database operation counts", async t => {
+  for (const size of [1, 10, 50, 100]) await t.test(String(size), async () => {
+    messages.splice(0, messages.length, ...Array.from({ length: size }, () => ({
+      _id: new Types.ObjectId(), conversationId: chat, senderId: alice, status: "sent",
+      content: encrypt("fixture message"), deletedFor: [], isUnsent: false, createdAt: new Date(),
+    })));
+    const { connect, emitted } = socketFixture();
+    const reader = connect(ids.bob);
+    const methods = [ConversationMember.collection.findOne, Conversation.collection.findOne,
+      User.collection.findOne, ConversationMember.collection.find, Message.collection.find, Message.collection.updateMany];
+    const before = methods.map(method => method.mock.callCount());
+    const start = performance.now();
+    await reader.request("mark_read", { conversationId: ids.chat });
+    const elapsedMs = performance.now() - start;
+    const operations = methods.map((method, i) => method.mock.callCount() - before[i]);
+    const projection = Message.collection.find.mock.calls.at(-1).arguments[1]?.projection;
+    assert.deepEqual(projection, { _id: 1, senderId: 1 });
+    assert.ok(User.collection.findOne.mock.calls.slice(-2)
+      .every(call => call.arguments[1]?.projection?.["privacySettings.readReceipts"] === 1));
+    const receipts = emitted.filter(event => event.event === "messages_read");
+    const expected = { conversationId: ids.chat, readerId: ids.bob, messageIds: messages.map(row => row._id) };
+    assert.deepEqual(receipts.map(event => event.data), [expected, expected]);
+    assert.deepEqual(operations, [1, 1, 2, 1, 1, 1]);
+    assert.ok(messages.every(row => row.status === "read"));
+    console.log("RECEIPT SERVER", JSON.stringify({ size, operations, projection: projection ?? null,
+      payloadBytes: Buffer.byteLength(JSON.stringify(expected)), elapsedMs }));
+  });
+});
+
+test("read receipt privacy remains reciprocal and sender fan-out stays scoped", async () => {
+  const { connect, emitted } = socketFixture();
+  const first = messages[0];
+  const [sender, reader] = users;
+  const readerSocket = connect(ids.bob);
+  const senderSockets = [connect(ids.alice), connect(ids.alice)];
+  for (const socket of senderSockets) await socket.join(`user_${ids.alice}`);
+  const otherReaderTab = connect(ids.bob);
+  const request = { conversationId: ids.chat };
+  reader.privacySettings.readReceipts = false;
+  await readerSocket.request("mark_read", request);
+  assert.equal(Message.collection.find.mock.callCount(), 0);
+  reader.privacySettings.readReceipts = true;
+  sender.privacySettings.readReceipts = false;
+  await readerSocket.request("mark_read", request);
+  assert.equal(Message.collection.updateMany.mock.callCount(), 0);
+  assert.equal(emitted.length, 0);
+
+  sender.privacySettings.readReceipts = true;
+  reader.blockedUsers.push(alice);
+  first.isUnsent = true;
+  first.deletedFor.push(bob);
+  await readerSocket.request("mark_read", request);
+  assert.equal(first.status, "read");
+  assert.equal(first.isUnsent, true);
+  assert.deepEqual(first.deletedFor, [bob]);
+  assert.equal(messages[1].status, "sent");
+  assert.deepEqual(emitted.map(event => event.rooms), [[`user_${ids.alice}`], [readerSocket.id]]);
+  assert.equal(emitted.some(event => event.rooms.includes(otherReaderTab.id)), false);
+  for (const event of emitted) {
+    assert.equal(event.event, "messages_read");
+    assert.deepEqual(event.data, { conversationId: ids.chat, readerId: ids.bob, messageIds: [first._id] });
+  }
+  await readerSocket.request("mark_read", request);
+  assert.equal(Message.collection.updateMany.mock.callCount(), 1);
+  assert.equal(emitted.length, 2);
+});
+
 test("socket handlers use authenticated identity and exclude stale room members", async () => {
   const { connect, emitted, sockets } = socketFixture();
   const sender = connect(ids.alice);

@@ -103,10 +103,9 @@ export const useChatSocket = (
 
     const onMessagesRead = (data: any) => {
       if (!isCurrentSession(scope)) return;
-      const { conversationId: convId, messageIds } = data;
-      messageIds.forEach((id: string) => {
-        useMessageStore.getState().updateMessage(convId, id, { status: "read" });
-      });
+      const { conversationId, messageIds } = data ?? {};
+      if (typeof conversationId !== "string" || !Array.isArray(messageIds)) return;
+      useMessageStore.getState().markMessagesRead(conversationId, messageIds);
     };
 
     const onMessageFailed = (data: { tempId?: string; code?: string }) => {
