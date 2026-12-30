@@ -170,7 +170,7 @@ function SettingsWorkspace() {
                     />
                     <div className="min-w-0 rounded-xl border bg-card p-4 sm:p-6">
                       <h3 className="mb-5 text-lg font-semibold tracking-tight">Profile details</h3>
-                      <ProfileForm register={form.register} errors={errors} watchedUsername={username}
+                      <ProfileForm register={form.register} control={form.control} errors={errors} watchedUsername={username}
                         initialUsername={user.username} {...availability} onSubmit={save} disabled={isSaving}
                         canSave={isDirty} feedback={feedback} />
                     </div>

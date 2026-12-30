@@ -100,7 +100,7 @@ function PasswordField({ name, label, invalid }: { name: string; label: string; 
           autoComplete={name === "current" ? "current-password" : "new-password"} required
           minLength={name === "current" ? undefined : 8} aria-invalid={invalid || undefined}
           aria-describedby={invalid ? "password-error" : name !== "current" ? "password-hint" : undefined}
-          className="h-11 rounded-lg bg-input pr-12 text-base" />
+          className="h-11 rounded-lg border-foreground/25 bg-input pr-12 text-base" />
         <Button type="button" variant="ghost" size="icon" aria-label={(visible ? "Hide " : "Show ") + label.toLowerCase()}
           className="absolute inset-y-0 right-0 size-11" onClick={() => setVisible(value => !value)}>
           {visible ? <EyeOff /> : <Eye />}

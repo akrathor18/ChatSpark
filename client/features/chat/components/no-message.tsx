@@ -5,9 +5,10 @@ import type { ChatUser } from "../containers/ChatContainer"
 import { formatLastSeen } from "../utils/formatMessageTime"
 import styles from "./chat-workspace.module.css"
 
-export default function NoMessage({ user, onStart }: { user: ChatUser; onStart?: (text: string) => void }) {
+export default function NoMessage({ user, onStart, hasDraft }: { user: ChatUser; onStart?: (text: string) => void; hasDraft: boolean }) {
+  const firstName = user.name.trim().split(/\s+/)[0] || user.username || "your contact"
   const starters = [
-    { label: "Say hello", text: `Hey ${user.name}! 👋` },
+    { label: "Say hello", text: `Hey ${firstName}! 👋` },
     { label: "Share an update", text: "Hey, just wanted to share a quick update." },
     { label: "Let’s collaborate", text: "Hey! I’d love to collaborate on something with you." },
     { label: "Ask a question", text: "Hi! Quick question for you…" },
@@ -23,7 +24,7 @@ export default function NoMessage({ user, onStart }: { user: ChatUser; onStart?:
           </Avatar>
           <span className="absolute -bottom-2 -right-2 grid size-8 place-items-center rounded-lg border bg-card text-primary"><MessageSquare size={15} /></span>
         </div>
-        <h2 className="mt-6 break-words text-2xl font-semibold tracking-[-.045em] sm:text-4xl">Start a conversation with {user.name}</h2>
+        <h2 className="mt-6 break-words text-2xl font-semibold tracking-[-.045em] sm:text-4xl">Say hello to {firstName}</h2>
         {user.username && <p className="mt-2 break-all text-sm text-foreground/75">@{user.username}</p>}
         {(user.isOnline || user.lastSeen) && <p className="mt-1 text-xs text-foreground/70">
           {user.isOnline ? <><span className="mr-1 inline-block size-1.5 rounded-full bg-online" />Active now</> : formatLastSeen(user.lastSeen)}
@@ -31,7 +32,7 @@ export default function NoMessage({ user, onStart }: { user: ChatUser; onStart?:
         <p className="mt-4 text-sm text-foreground/70">There are no messages in this conversation yet.</p>
         {onStart && <div aria-label="Conversation starters" className="mx-auto mt-5 flex max-w-sm flex-wrap justify-center gap-2">
           {starters.map(({ label, text }) => <Button key={label} variant="outline" className="min-h-11 bg-card"
-            onClick={() => onStart(text)}><CornerDownLeft className="text-primary" />{label}</Button>)}
+            disabled={hasDraft} onClick={() => onStart(text)}><CornerDownLeft className="text-primary" />{label}</Button>)}
         </div>}
       </div>
     </div>

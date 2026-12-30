@@ -1,7 +1,36 @@
 .workspace {
-  block-size: 100dvh;
+  position: fixed;
+  inset-inline: 0;
+  inset-block-start: var(--chat-viewport-top, 0px);
+  block-size: min(100dvh, var(--chat-viewport-height, 100dvh));
   padding-block-start: env(safe-area-inset-top);
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
+.messageBubble {
+  min-block-size: 44px;
+  padding-block: 10px;
+}
+
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
+  .messageBubble {
+    min-block-size: 36px;
+    padding-block: 6px;
+  }
+
+  .messageAction {
+    inline-size: 36px;
+    block-size: 36px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .messageMenu:hover .messageAction,
+  .messageMenu:focus-within .messageAction,
+  .messageAction[aria-expanded="true"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .workspace button:focus-visible,
@@ -42,6 +71,6 @@
 
 .composer textarea {
   field-sizing: content;
-  max-block-size: min(8rem, 25dvh);
+  max-block-size: min(8rem, 25dvh, calc(var(--chat-viewport-height, 100dvh) / 4));
   overflow-wrap: anywhere;
 }

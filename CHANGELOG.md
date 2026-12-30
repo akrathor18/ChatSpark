@@ -15,6 +15,9 @@ in this file.
 - AGENTS.md with development guidelines.
 
 ### Changed
+- Refine the approved chat layout with tighter message groups, hover and focus actions on desktop, long press on touch, and compact connection feedback.
+- Make Settings fields easier to distinguish and keep the mobile Save action visible while profile edits are pending.
+- Shorten the empty conversation greeting and let starters fill an empty draft without sending.
 - Redesign Settings as a category workspace with separate profile identity, clearer password feedback, and unsaved change protection.
 - Refresh conversation navigation, message presentation and the composer, with dedicated mobile views, conversation drafts and accessible message actions.
 - Redesign the public homepage around a sample conversation, highlighted code, privacy controls, and a clearly labeled unreleased offline messaging preview.

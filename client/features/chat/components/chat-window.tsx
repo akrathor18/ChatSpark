@@ -49,6 +49,12 @@ import styles from "./chat-workspace.module.css"
 
 const EmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false })
 
+function canGroup(first: Message | undefined, second: Message | undefined) {
+  return Boolean(first && second && !first.isUnsent && !second.isUnsent && first.isSent === second.isSent &&
+    first.senderId === second.senderId && !isDifferentDay(first.createdAt, second.createdAt) &&
+    Math.abs(Date.parse(second.createdAt) - Date.parse(first.createdAt)) <= 5 * 60_000)
+}
+
 interface ChatWindowLayoutProps {
   user: ChatUser | null
   messages: Message[]
@@ -205,8 +211,11 @@ export function ChatWindow({
             <h2 className="truncate text-sm font-semibold sm:text-base">
               {user.name}
             </h2>
-            <p className="truncate text-xs text-foreground/70">
-              {user.isOnline ? "Active now" : user.lastSeen ? formatLastSeen(user.lastSeen) : user.username ? `@${user.username}` : ""}
+            <p className="flex items-center gap-1.5 text-xs text-foreground/75">
+              {user.isOnline && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />}
+              <span className="truncate">
+                {user.isOnline ? "Active now" : user.lastSeen ? formatLastSeen(user.lastSeen) : user.username ? `@${user.username}` : ""}
+              </span>
             </p>
           </div>
         </div>
@@ -260,8 +269,8 @@ export function ChatWindow({
               <Button variant="outline" className="min-h-11" onClick={onRetryHistory}>Retry loading history</Button>
             </div>
           ) : isLoading || !historyReady ? <ChatWindowSkeleton /> :
-            emptyConfirmed ? <NoMessage user={user} onStart={isBlockedByMe || isBlockedMe ? undefined : text => {
-              if (!inputValue.trim()) setInputValue(text)
+            emptyConfirmed ? <NoMessage user={user} hasDraft={!!inputValue.trim()} onStart={isBlockedByMe || isBlockedMe ? undefined : text => {
+              setInputValue(text)
               inputRef.current?.focus()
             }} /> :
               <div className="grid h-full place-content-center gap-2 text-center text-sm text-foreground/75">
@@ -317,8 +326,8 @@ export function ChatWindow({
                   <MessageItem
                     conversationId={selectedConversationId!}
                     message={message}
-                    prevSame={!showDateSeparator && prev?.isSent === message.isSent}
-                    nextSame={next?.isSent === message.isSent && !isDifferentDay(message.createdAt, next?.createdAt)}
+                    prevSame={canGroup(prev, message)}
+                    nextSame={canGroup(message, next)}
                     isLast={arrayIndex === messages.length - 1}
                     onReply={onReply}
                     onCopy={onCopyMessage}
@@ -349,7 +358,7 @@ export function ChatWindow({
                 </div>
               ),
               Footer: () => (
-                <div className="pb-4">
+                <div className="pb-2">
                   {isOtherTyping && (
                     <div className="mt-1 px-4 flex justify-start">
                       <div className="flex flex-col items-start">
@@ -409,7 +418,7 @@ export function ChatWindow({
               onCancel={() => onCancelReply?.()}
             />
           )}
-          <div className="mx-auto flex max-w-5xl items-end gap-1 rounded-xl border bg-input p-1 focus-within:border-ring">
+          <div className="mx-auto flex max-w-5xl items-end gap-1.5 rounded-xl border border-foreground/20 bg-input p-1.5 focus-within:border-ring">
             <textarea
               ref={inputRef}
               value={inputValue}
@@ -446,7 +455,7 @@ export function ChatWindow({
                 aria-label={isSubmitting ? "Submitting message" : "Send message"}
                 title={deliveryReady ? "Send message" : deliveryNotice}
                 size="icon"
-                className="size-11 rounded-lg bg-primary text-background hover:bg-primary/90 disabled:opacity-40"
+                className="size-11 rounded-lg bg-primary text-background hover:bg-primary/90 disabled:bg-secondary disabled:text-foreground/65 disabled:opacity-100"
               >
                 <Send className="h-4 w-4" />
               </Button>
@@ -570,7 +579,7 @@ const MessageItem = memo(({
       className={cn(
         "mx-auto flex max-w-6xl px-3 sm:px-6",
         message.isSent ? "justify-end" : "justify-start",
-        prevSame ? "pt-0.5" : "pt-3"
+        prevSame ? "pt-0.5" : "pt-2"
       )}
     >
       <div
@@ -677,7 +686,7 @@ const MessageItem = memo(({
             <div
               className={cn(
                 "w-full min-w-0 [overflow-wrap:anywhere] text-[14px] leading-relaxed",
-                !isCode && "min-h-11 border px-3 py-2.5 sm:px-4",
+                !isCode && `${styles.messageBubble} border px-3 sm:px-4`,
                 !isCode && (message.isSent
                   ? "rounded-xl rounded-br-sm border-primary/25 bg-primary/15 text-foreground"
                   : "rounded-xl rounded-bl-sm bg-message-received text-message-received-foreground"),

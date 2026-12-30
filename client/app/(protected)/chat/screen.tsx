@@ -38,11 +38,18 @@ export default function ChatPage() {
     const viewport = window.visualViewport;
     if (!viewport) return;
     const resize = () => {
-      if (workspace.current) workspace.current.style.maxHeight = viewport.scale === 1 ? `${viewport.height}px` : "";
+      const style = workspace.current?.style;
+      if (!style) return;
+      style.setProperty("--chat-viewport-height", viewport.scale === 1 ? `${viewport.height}px` : "");
+      style.setProperty("--chat-viewport-top", viewport.scale === 1 ? `${viewport.offsetTop}px` : "");
     };
     viewport.addEventListener("resize", resize);
+    viewport.addEventListener("scroll", resize);
     resize();
-    return () => viewport.removeEventListener("resize", resize);
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      viewport.removeEventListener("scroll", resize);
+    };
   }, [user?._id]);
   const synchronizationFence = useRef(connectivity.recovery !== "synchronized" || connectivity.browser === "offline");
   useEffect(() => {
@@ -206,27 +213,30 @@ export default function ChatPage() {
     }, {} as Record<string, string>);
   }, [conversations]);
 
+  const canShowPresence = user?.privacySettings?.showOnlineStatus === true;
   // Merge reactive userStatus into conversations so online dots update in real-time
   const conversationsWithStatus = useMemo(() => {
     return conversations.map((c: any) => ({
       ...c,
-      isOnline: c.user?._id ? (userStatus[c.user._id.toString()]?.online ?? false) : false,
+      isOnline: canShowPresence && c.user?._id && !blockedByMe.includes(c.user._id.toString()) &&
+        !blockedMe.includes(c.user._id.toString()) ? (userStatus[c.user._id.toString()]?.online ?? false) : false,
       isBlocked: c.user?._id ? blockedByMe.includes(c.user._id.toString()) : false,
     }));
-  }, [conversations, userStatus, blockedByMe]);
+  }, [conversations, userStatus, blockedByMe, blockedMe, canShowPresence]);
 
   // Reactive selected user with real-time online status
   const selectedUserWithStatus = useMemo(() => {
     if (!selectedConversationUser?.user) return null;
     const userId = selectedConversationUser.user.id.toString();
     const status = userStatus[userId];
+    const showPresence = canShowPresence && !blockedByMe.includes(userId) && !blockedMe.includes(userId);
     
     return {
       ...selectedConversationUser.user,
-      isOnline: status?.online ?? false,
-      lastSeen: status ? status.lastSeen : selectedConversationUser.user.lastSeen,
+      isOnline: showPresence && (status?.online ?? false),
+      lastSeen: showPresence ? (status ? status.lastSeen : selectedConversationUser.user.lastSeen) : undefined,
     };
-  }, [selectedConversationUser, userStatus]);
+  }, [selectedConversationUser, userStatus, canShowPresence, blockedByMe, blockedMe]);
 
   // 🔹 Loading state
   useEffect(() => {
@@ -234,14 +244,13 @@ export default function ChatPage() {
       lastDeliveryTarget.current = { id: selectedConversationId, label: selectedUserWithStatus.name };
     }
   }, [deliveryReady, selectedConversationId, selectedUserWithStatus?.name]);
-  const status = connectivity.browser === "offline" ? "Browser is offline" :
+  const status = offline ? "Offline" :
     connectivity.recovery === "incomplete" ? "Couldn’t refresh chat" :
-    connectivity.socket !== "connected" ? "Reconnecting" :
-    connectivity.recovery !== "synchronized" ? "Refreshing chat" : null;
-  const statusBadge = <span role="status" title={status ?? "Connected"}
+    connectivity.socket !== "connected" ? "Reconnecting" : null;
+  const statusBadge = status && <span role="status"
     className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2 py-1 text-[11px] text-foreground/75">
-    <span className={`size-1.5 rounded-full ${status ? "bg-primary" : "bg-online"}`} />
-    <span>{status ?? "Connected"}</span>
+    <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
+    <span>{status}</span>
   </span>;
 
   const privateChatPending = offline || snapshot.awaitingRecovery || synchronizationFence.current;
@@ -249,23 +258,21 @@ export default function ChatPage() {
     if (!privateChatPending) return null;
     const rows = offline && canDisplaySnapshot() ? snapshot.messages : null;
     return (
-      <div className="absolute inset-0 z-30 bg-background" data-chat-recovery>
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0"><ChatSkeleton /></div>
-        <main className="absolute inset-x-3 top-4 mx-auto flex max-h-[calc(100%-2rem)] max-w-md flex-col gap-2 overflow-y-auto rounded-xl border bg-card p-4 shadow-sm md:left-72 lg:left-80">
-        {offline && <h1 className="text-lg font-semibold">Offline snapshot</h1>}
-        {!offline && statusBadge}
-        <p role="status" className="text-sm text-foreground/75">
-          {offline
-            ? "Offline snapshots may not reflect remote changes. Sending is paused."
-            : connectivity.recoveryError ?? "Checking conversation access and refreshing messages before showing chat."}
-        </p>
-        <div className="flex flex-wrap gap-x-4 text-sm">
+      <main className={`absolute inset-x-3 top-3 z-30 mx-auto max-h-[calc(100%-1.5rem)] max-w-md overflow-y-auto rounded-xl border bg-card px-3 shadow-sm md:left-72 lg:left-80 ${offline ? "space-y-2 pb-3" : ""}`} data-chat-recovery>
+        <div className="flex min-h-11 flex-wrap items-center gap-x-4 text-sm">
+          <p role="status" className="flex min-w-0 flex-1 items-center gap-2 text-sm text-foreground/80">
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+            {status ?? "Refreshing chat"}
+          </p>
           {snapshot.status === "saved" && <button type="button" className="min-h-11 underline" onClick={discardOfflineSnapshot}>Remove snapshot</button>}
           {!offline && connectivity.recovery === "incomplete" && <button type="button" className="min-h-11 underline" onClick={retryChatRecovery}>Retry chat</button>}
           <button type="button" className="min-h-11 underline" onClick={async () => {
             if (await useAuthStore.getState().logout()) window.location.replace("/sign-in");
           }}>Sign out</button>
         </div>
+        {offline && <p className="text-xs text-foreground/75">
+          {rows ? "Offline snapshots may not reflect remote changes. Sending is paused." : "No offline snapshot is available."}
+        </p>}
         {offline && (rows?.length ? (
           <ul className="grid gap-3">
             {rows.map(row => <li key={row.id} className="rounded-md bg-muted p-3">
@@ -273,10 +280,9 @@ export default function ChatPage() {
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{row.text}</p>
             </li>)}
           </ul>
-        ) : <p>{rows ? "This snapshot has no messages." : "No authorized snapshot is available."}</p>)}
+        ) : rows && <p>This snapshot has no messages.</p>)}
         <MessageOutbox offlineTarget={offline && lastDeliveryTarget.current?.id === selectedConversationId ? lastDeliveryTarget.current : null} />
-        </main>
-      </div>
+      </main>
     );
   })();
 
@@ -284,7 +290,9 @@ export default function ChatPage() {
     return <div className="grid h-[100dvh] place-content-center gap-3 text-center"><p>Unable to load chat.</p><button type="button" className="underline" onClick={retryChatRecovery}>Retry chat</button></div>;
   }
   if (!user) {
-    return recoveryPanel ?? <ChatSkeleton />;
+    return <div ref={workspace} className={`${styles.workspace} overflow-hidden bg-background`}>
+      <div className="relative h-full"><ChatSkeleton />{recoveryPanel}</div>
+    </div>;
   }
 
   const snapshotAction = selectedConversationId && connectivity.recovery === "synchronized" &&

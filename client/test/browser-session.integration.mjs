@@ -106,7 +106,7 @@ async function browser(profile) {
                 })()`);
                 await call("Input.dispatchMouseEvent", { type: "mouseWheel", ...point, deltaX: 0, deltaY: 10000 }, sessionId);
             };
-            evaluate.mouse = async (expression, click = false, touch = false) => {
+            evaluate.mouse = async (expression, click = false, touch = false, hold = 0) => {
                 // Virtualized rows and animated menus can move between being
                 // mounted and receiving input. Wait for a stable hit-tested
                 // target, then dispatch mouse or touch input to that target.
@@ -131,6 +131,7 @@ async function browser(profile) {
                     }, 100, "Mouse target geometry");
                     if (touch) {
                         await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: point.x, y: point.y }] }, sessionId);
+                        if (hold) await delay(hold);
                         await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, sessionId);
                         return;
                     }
@@ -682,6 +683,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const save = byText("Save changes");
         assert.equal(await settings(`${save}.disabled`), true);
         assert.equal(await settings("document.querySelector('#email').readOnly"), true);
+        assert.equal(await settings("document.body.innerText.includes('Read only')"), true);
         await settings.viewport(1440, 900);
         await screenshot(settings, "settings-desktop");
         await settings.viewport(390, 844, true);
@@ -702,6 +704,17 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await settings.mouse("document.querySelector('#name')", true);
         await settings.type(" Q");
         await until(() => settings(`!${save}.disabled`));
+        const bioLength = await settings("document.querySelector('#bio').value.length");
+        await settings.mouse("document.querySelector('#bio')", true);
+        await settings.type("!");
+        assert.equal(await settings("document.querySelector('#settings-bio-help [aria-label]').textContent"), `${bioLength + 1} / 200`);
+        await settings.viewport(375, 480, true);
+        await until(() => settings(`(() => {
+            const box = ${save}.getBoundingClientRect();
+            return box.top >= visualViewport.offsetTop && box.bottom <= visualViewport.offsetTop + visualViewport.height + 1;
+        })()`), 30, "Pending Save stays inside the shortened mobile viewport");
+        await settings.viewport(390, 844, true);
+        await screenshot(settings, "settings-save-mobile");
         await settings.mouse(byText("Notifications"), true);
         assert.equal(await settings("document.querySelector('#profile').hidden"), true);
         assert.equal(await settings("document.querySelector('#notifications [role=switch]').getAttribute('aria-checked')"), "true");
@@ -741,6 +754,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const draft = "document.querySelector('textarea[aria-label=Message]')";
         const welcome = "document.body.innerText.includes('There are no messages in this conversation yet.')";
         await page.viewport(390, 844, true);
+        assert.equal(await page("document.body.innerText.includes('Connected')"), false);
         await screenshot(page, "chat-list-mobile");
         assert.equal(await page("getComputedStyle(document.querySelector('main')).visibility"), "hidden");
         await page.mouse("document.querySelector('[aria-label=\"Search conversations\"]')", true);
@@ -767,7 +781,16 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await page.wheelTail();
         await screenshot(page, "chat-mobile");
         await page.viewport(1440, 900);
+        await page.wheelTail();
+        await page.mouse("document.querySelector('main header')");
         await screenshot(page, "chat-desktop");
+        assert.equal(await page(`getComputedStyle(${lastAction}).opacity`), "0");
+        await page.mouse(`(${lastAction}).parentElement`);
+        assert.equal(await page(`getComputedStyle(${lastAction}).opacity`), "1");
+        await page.mouse("document.querySelector('main header')");
+        await page(`${lastAction}.focus({ preventScroll: true }); true`);
+        assert.equal(await page(`getComputedStyle(${lastAction}).opacity`), "1");
+        await page(`${lastAction}.blur(); true`);
         for (const width of widths) {
             await page.viewport(width, 820, width < 768);
             assert.equal(await page("innerWidth"), width);
@@ -780,10 +803,17 @@ test("Chromium keeps a visible message anchored while older history and a live m
             await page.wheelTail();
             return false;
         }, 75, "Newest mobile message remains reachable after resize");
-        await page.mouse(lastAction, true, true);
-        await until(() => page("!!document.querySelector('[role=menuitem]')"), 40, "Touch opens message actions");
+        await page.mouse(`(${lastAction}).parentElement.firstElementChild`, true, true, 650);
+        await until(() => page("!!document.querySelector('[role=menuitem]')"), 40, "Long press opens message actions");
+        await until(() => page(`(() => { const item = ${byText("Reply", "[role=menuitem]")}; if (!item) return false; const rect = item.getBoundingClientRect(); return item.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)); })()`), 40, "Reply action is hit-testable after long press");
+        await screenshot(page, "chat-actions-mobile");
         await page.mouse(byText("Reply", "[role=menuitem]"), true, true);
         await until(() => page("Boolean(document.querySelector('[aria-label=\"Cancel reply\"]'))"), 100, "Touch action opens reply composer");
+        await page.mouse("document.querySelector('[aria-label=\"Cancel reply\"]')", true);
+        await page.mouse(lastAction, true, true);
+        await until(() => page("!!document.querySelector('[role=menuitem]')"), 40, "The accessible action button also opens the menu");
+        await page.mouse(byText("Reply", "[role=menuitem]"), true, true);
+        await until(() => page("Boolean(document.querySelector('[aria-label=\"Cancel reply\"]'))"));
         await page.mouse("document.querySelector('[aria-label=\"Cancel reply\"]')", true);
         await page.mouse(draft, true);
         await page.type("Retained mobile draft");
@@ -800,6 +830,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
         otherHistory = "empty";
         releaseOtherHistory();
         await until(() => page(welcome));
+        assert.equal(await page("document.querySelector('main h2')?.textContent"), "Jordan Lee");
+        assert.equal(await page("document.body.innerText.includes('Say hello to Jordan')"), true);
         assert.equal(await page(`${draft}.value`), "");
         assert.equal(await page("document.body.innerText.includes('Last seen ') && !document.body.innerText.includes('T09:15:30')"), true);
         await page.viewport(390, 844, true);
@@ -809,17 +841,21 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await page.viewport(390, 844, true);
         otherHistory = "hold";
         releaseOtherHistory = undefined;
+        viewer.privacySettings.showOnlineStatus = false;
         const previousSocket = socket;
         socket.conn.close();
         await until(() => page("Boolean(document.querySelector('[data-chat-recovery]'))"), 100, "Reconnect masks the previous empty history");
         assert.equal(await page(welcome), false);
+        assert.equal(await page("document.querySelector('[data-chat-recovery]').getBoundingClientRect().height < innerHeight / 2"), true);
         await until(() => typeof releaseOtherHistory === "function", 150, "Reconnect requests fresh empty history");
         otherHistory = "empty";
         releaseOtherHistory();
         await until(() => socket && socket !== previousSocket, 150, "Replacement socket connects");
         await until(() => page(welcome), 150, "Starter prompts return after reconnect authorization");
+        assert.equal(await page("document.body.innerText.includes('Last seen ')"), false);
         await page.mouse(byText("Say hello"), true);
-        assert.match(await page(`${draft}.value`), /^Hey Jordan Lee/);
+        assert.match(await page(`${draft}.value`), /^Hey Jordan!/);
+        assert.equal(sent, undefined);
         await page("history.back(); true");
         await until(() => page(`getComputedStyle(${peer}).visibility === "visible"`));
         await page.mouse(peer, true);
@@ -1201,7 +1237,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
             await page(`window.snapshotClock = Date.now;
                 Date.now = () => window.snapshotClock() + 24 * 60 * 60 * 1000 + 1;
                 dispatchEvent(new Event("focus")); true`);
-            await until(() => page('document.querySelector("main")?.innerText.includes("No authorized snapshot")'), 150, "Snapshot expired at 24 hours");
+            await until(() => page('document.querySelector("[data-chat-recovery]")?.innerText.includes("No offline snapshot is available.") && !document.querySelector("[data-chat-recovery] ul")'), 150, "Snapshot expired at 24 hours");
             await page("Date.now = window.snapshotClock; true");
             await network(true);
             await save();
@@ -1212,7 +1248,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
                 localStorage.setItem(key, crypto.randomUUID());
                 dispatchEvent(new StorageEvent("storage", { key })); return true;
             })()`);
-            await until(() => page('document.querySelector("main")?.innerText.includes("No authorized snapshot")'), 150, "Cross-tab mutation hid snapshot");
+            await until(() => page('document.querySelector("[data-chat-recovery]")?.innerText.includes("No offline snapshot is available.") && !document.querySelector("[data-chat-recovery] ul")'), 150, "Cross-tab mutation hid snapshot");
             await network(true);
             await save();
             await network(false);

@@ -1,14 +1,17 @@
 "use client"
 
-import type { FieldErrors, UseFormRegister } from "react-hook-form"
+import { useWatch, type Control, type FieldErrors, type UseFormRegister } from "react-hook-form"
+import { Lock } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { cn } from "@/lib/utils"
 import type { ProfileFormData } from "../types"
 
-export function ProfileForm({ register, errors, watchedUsername, initialUsername, usernameAvailable,
+export function ProfileForm({ register, control, errors, watchedUsername, initialUsername, usernameAvailable,
   usernameMessage, isCheckingUsername, onSubmit, canSave, disabled, feedback }: {
   register: UseFormRegister<ProfileFormData>
+  control: Control<ProfileFormData>
   errors: FieldErrors<ProfileFormData>
   watchedUsername: string
   initialUsername: string
@@ -24,9 +27,12 @@ export function ProfileForm({ register, errors, watchedUsername, initialUsername
   const usernameStatus = errors.username?.message || (usernameChanged && (
     isCheckingUsername ? "Checking availability…" : usernameMessage
   ))
-  const input = "h-11 rounded-lg bg-input text-base"
+  const bio = useWatch({ control, name: "bio" })
+  const bioLimit = 200
+  const pending = canSave || disabled
+  const input = "h-11 scroll-mb-20 rounded-lg border-foreground/25 bg-input text-base"
   return (
-    <form className="space-y-5" onSubmit={onSubmit}>
+    <form className={cn("space-y-5", pending && "max-md:pb-[max(4.5rem,calc(env(safe-area-inset-bottom)+3.5rem))]")} onSubmit={onSubmit}>
       <fieldset disabled={disabled} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="name">Full name</Label>
@@ -51,19 +57,27 @@ export function ProfileForm({ register, errors, watchedUsername, initialUsername
           <p id="settings-username-status" role="status" className="empty:hidden text-sm">{usernameStatus}</p>
         </div>
         <div className="space-y-2">
-          <Label htmlFor="email">Email</Label>
-          <Input id="email" type="email" readOnly aria-describedby="settings-email-help" className={input} {...register("email")} />
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="email">Email</Label>
+            <span className="inline-flex items-center gap-1 rounded-md border bg-secondary px-1.5 py-0.5 text-xs text-foreground/75"><Lock size={12} aria-hidden="true" /> Read only</span>
+          </div>
+          <Input id="email" type="email" readOnly aria-describedby="settings-email-help"
+            className="h-11 rounded-lg border-dashed border-foreground/25 bg-secondary text-base text-foreground/75" {...register("email")} />
           <p id="settings-email-help" className="text-xs text-foreground/70">Your account email can’t be changed here.</p>
         </div>
         <div className="space-y-2">
           <Label htmlFor="bio">Bio</Label>
           <textarea id="bio" rows={3} aria-invalid={!!errors.bio} aria-describedby="settings-bio-help"
-            className="w-full rounded-lg border bg-input p-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
-            {...register("bio", { maxLength: { value: 200, message: "Use 200 characters or fewer." } })} />
-          <p id="settings-bio-help" className="text-xs text-foreground/70">{errors.bio?.message || "Up to 200 characters."}</p>
+            className="w-full scroll-mb-20 rounded-lg border border-foreground/25 bg-input p-3 text-base focus-visible:outline-2 focus-visible:outline-ring aria-invalid:border-destructive"
+            {...register("bio", { maxLength: { value: bioLimit, message: "Use 200 characters or fewer." } })} />
+          <div id="settings-bio-help" className="flex items-baseline justify-between gap-2 text-xs text-foreground/75">
+            <span>{errors.bio?.message || "Up to 200 characters."}</span>
+            <span className="shrink-0 tabular-nums" aria-label={`${bio.length} of ${bioLimit} characters`}>{bio.length} / {bioLimit}</span>
+          </div>
         </div>
       </fieldset>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+      <div className={cn("flex flex-wrap items-center justify-between gap-3 border-t pt-4",
+        pending && "max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-10 max-md:bg-card max-md:px-4 max-md:pt-2 max-md:pb-[max(.5rem,env(safe-area-inset-bottom))]")}>
         <p role={feedback?.error ? "alert" : "status"} className="text-sm text-foreground/75">{feedback?.text || (canSave ? "Unsaved changes" : "All changes saved")}</p>
         <Button type="submit" className="min-h-11 text-background" disabled={disabled || !canSave}>
           {disabled ? "Saving…" : "Save changes"}

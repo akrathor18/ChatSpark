@@ -4,9 +4,15 @@
 
 ## Application UI redesign
 
+- The refinement pass keeps the approved layout and uses hover or keyboard focus for desktop message actions, with long press and a visible action button on touch. The visual viewport sizes the chat workspace. Reconnect shows a compact panel while the existing gate masks private content. Presence respects the viewer's opt-in and the server's projected peer data.
+- Profile fields have clearer boundaries, a live bio count, a labeled read-only email, and a mobile Save bar for pending edits. Empty chat greets the peer by first name and starters fill the draft without sending.
 - Settings at `/profile` separates profile identity, profile editing, notifications, privacy and security. Category switches retain in-memory edits. Browser navigation warns about dirty profile and password fields, while avatars and supported preferences use their existing writes.
 - Chat uses a split workspace from 768 CSS pixels and separate list and conversation views below it. Drafts are scoped to the conversation and live only in the mounted UI. Reading positions can restore when the saved anchor is in loaded history. Starter prompts require a successful empty history page and current synchronized authorization.
 - Verified locally with the client production build, standalone TypeScript, focused ESLint, 18 targeted Node tests, the protected shell check, and Chromium at 320, 375, 390, 768, 1024 and 1440 px plus a 667 × 340 landscape viewport. The history regression preserved its anchor within 0.75 px and passed delivery, withdrawal and recovery assertions. Desktop and mobile screenshots are in `client/coverage/ui-redesign/`. Real mobile keyboards, Cloudinary, and production delivery require separate acceptance.
+
+## Final UI refinement verification
+
+- The client production build, standalone TypeScript check, and focused ESLint passed. Scoped Chromium Settings/Chat UI verification passed, including the six representative widths, shortened mobile viewport, desktop hover/focus, mobile long-press Reply and button access, pending mobile Save, empty/loading/error history, draft-only starters, privacy masking, and reconnect. Screenshots are in `client/coverage/ui-refinement/`. Physical device keyboards and broader suites were not rerun.
 
 ## Online delivery and chat recovery
 
