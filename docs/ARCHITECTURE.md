@@ -46,6 +46,10 @@ Chat uses a split workspace from 768 CSS pixels and separate list and conversati
 
 The chat workspace follows the visual viewport for keyboard resizing. Reconnect feedback is a compact panel over the masked workspace. Private content and menus remain hidden until authorization finishes. The same panel presents an explicitly saved offline snapshot and the existing offline queue when allowed.
 
+Live message rows render plain text and HTTP links directly. Markdown and code highlighting load on demand. Code-shaped unfenced text is classified once per visible row and content revision with selected Highlight.js grammars. Unsupported fenced languages remain readable and copyable as plain code. Deferred rendering stays inside the existing row and private session boundary.
+
+The chat screen maps the selected conversation's message array. The chat container subscribes to selected history and typing state and can skip renders when a sidebar update leaves its inputs unchanged.
+
 The Node test runner drives Chromium over DevTools in `client/test/browser-session.integration.mjs`. After building the client, set `CHROME_PATH` and `CHATSPARK_UI_BROWSER=1`, then run `node --test --test-name-pattern "visible message anchored" test/browser-session.integration.mjs` from `client/`. Optionally set `CHATSPARK_UI_SCREENSHOTS` to a local output directory.
 
 ### IndexedDB foundation

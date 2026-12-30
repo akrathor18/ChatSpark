@@ -16,6 +16,8 @@ in this file.
 - AGENTS.md with development guidelines.
 
 ### Changed
+- Keep inactive conversation updates from remapping active chat history or rerendering the chat window.
+- Load Markdown and syntax highlighting on demand in chat, and keep ordinary message text on the lightweight rendering path.
 - Refine the approved chat layout with tighter message groups, hover and focus actions on desktop, long press on touch, and compact connection feedback.
 - Make Settings fields easier to distinguish and keep the mobile Save action visible while profile edits are pending.
 - Shorten the empty conversation greeting and let starters fill an empty draft without sending.

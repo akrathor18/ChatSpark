@@ -1,13 +1,6 @@
 import { formatMessageTime } from "./formatMessageTime";
 
-export const mapMessages = (messages: any, conversationId: any, currentUserId: string) => {
-  const idStr = conversationId?.toString();
-  if (!idStr || !messages) return [];
-
-  // Robust lookup: conversationId in the messages record
-  const rawData = messages[idStr];
-  
-  if (!rawData) return [];
+export const mapMessages = (rawData: any, currentUserId: string) => {
   // 🔥 Robustly extract the array from the rawData (could be raw array or envelope)
   const raw = Array.isArray(rawData) ? rawData : (Array.isArray(rawData?.data) ? rawData.data : []);
 

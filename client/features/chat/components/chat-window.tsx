@@ -1,7 +1,7 @@
 "use client"
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
-import { useMemo, memo, useState, useRef, useEffect, useLayoutEffect } from "react"
+import { memo, useState, useRef, useEffect, useLayoutEffect } from "react"
 import dynamic from "next/dynamic"
 import { useTheme } from "next-themes"
 import { Theme } from "emoji-picker-react"
@@ -37,7 +37,7 @@ import type { Message, ChatUser } from "../containers/ChatContainer"
 import { useConversationStore } from "../store/useConversationStore"
 import { useMessageStore } from "../store/useMessageStore"
 import { usePrependAnchor } from "../hooks/usePrependAnchor"
-import { MessageContent, detectRawCode } from "./message-content"
+import { MessageContent, useRawCodeLanguage } from "./message-content"
 import { DateSeparator } from "./date-separator"
 import { isDifferentDay, getDateLabel, formatLastSeen } from "../utils/formatMessageTime"
 import NoMessage from "./no-message"
@@ -57,6 +57,8 @@ function canGroup(first: Message | undefined, second: Message | undefined) {
 
 interface ChatWindowLayoutProps {
   user: ChatUser | null
+  selectedConversationId: string | null
+  isOtherTyping: boolean
   messages: Message[]
   inputValue: string
   setInputValue: (value: string) => void
@@ -99,6 +101,8 @@ interface ChatWindowLayoutProps {
 
 export function ChatWindow({
   user,
+  selectedConversationId,
+  isOtherTyping,
   messages,
   inputValue,
   virtuosoRef,
@@ -138,7 +142,6 @@ export function ChatWindow({
   onMessageInfo,
   onEditMessage,
 }: ChatWindowLayoutProps) {
-  const { typingUsers, selectedConversationId } = useConversationStore()
   const { resolvedTheme } = useTheme()
   const scrollerRef = usePrependAnchor(selectedConversationId, firstItemIndex, virtuosoRef)
   const positions = useRef(new Map<string, { id: string; offset: number }>())
@@ -152,12 +155,6 @@ export function ChatWindow({
     input.style.height = "auto"
     input.style.height = input.scrollHeight + "px"
   }, [inputValue, inputRef, user, isBlockedByMe, isBlockedMe])
-
-  const isOtherTyping = useMemo(() => {
-    if (!selectedConversationId) return false
-    const typers = typingUsers[selectedConversationId] || {}
-    return Object.keys(typers).length > 0
-  }, [typingUsers, selectedConversationId])
 
   if (!user) {
     if (selectedConversationId) return (
@@ -492,7 +489,7 @@ const MessageItem = memo(({
   onDelete?: (messageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => Promise<void>;
 }) => {
-  const { isCode } = useMemo(() => detectRawCode(message.isUnsent ? "" : (message.content || "")), [message.content, message.isUnsent])
+  const codeLanguage = useRawCodeLanguage(message.isUnsent ? "" : message.content || "")
 
   // ── Inline edit state ──
   const editingTarget = useConversationStore(state => state.editingMessage?.conversationId === conversationId &&
@@ -686,18 +683,19 @@ const MessageItem = memo(({
             <div
               className={cn(
                 "w-full min-w-0 [overflow-wrap:anywhere] text-[14px] leading-relaxed",
-                !isCode && `${styles.messageBubble} border px-3 sm:px-4`,
-                !isCode && (message.isSent
+                !codeLanguage && `${styles.messageBubble} border px-3 sm:px-4`,
+                !codeLanguage && (message.isSent
                   ? "rounded-xl rounded-br-sm border-primary/25 bg-primary/15 text-foreground"
                   : "rounded-xl rounded-bl-sm bg-message-received text-message-received-foreground"),
-                !isCode && prevSame && message.isSent && "rounded-tr-md",
-                !isCode && prevSame && !message.isSent && "rounded-tl-md",
-                !isCode && nextSame && message.isSent && "rounded-br-md",
-                !isCode && nextSame && !message.isSent && "rounded-bl-md"
+                !codeLanguage && prevSame && message.isSent && "rounded-tr-md",
+                !codeLanguage && prevSame && !message.isSent && "rounded-tl-md",
+                !codeLanguage && nextSame && message.isSent && "rounded-br-md",
+                !codeLanguage && nextSame && !message.isSent && "rounded-bl-md"
               )}
             >
               <MessageContent
                 content={message.content}
+                codeLanguage={codeLanguage}
                 isSent={message.isSent}
               />
             </div>

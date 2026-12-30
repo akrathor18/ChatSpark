@@ -1,5 +1,5 @@
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { attachChatRecovery, canDeliver, emitSocket, getSocket, invalidateChatRecovery, startSocket } from "@/lib/socket";
 import { getMessageInfo } from "@/features/chat/services/message.service";
 import { useMessageStore, withdrawalEvictionRevision } from "@/features/chat/store/useMessageStore";
@@ -290,7 +290,17 @@ export const useChatSocket = (
 
   }, [socket, scope, onNewMessage]);
 
-  const sendMessage = (content: string, replyToId?: string) => {
+  const stopTyping = useCallback(() => {
+    if (!socket || !isCurrentSession(scope) || !conversationId) return;
+
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+      emitSocket(socket, scope, "stop_typing", { conversationId });
+    }
+  }, [socket, scope, conversationId]);
+
+  const sendMessage = useCallback((content: string, replyToId?: string) => {
     if (!socket || !isCurrentSession(scope) || !conversationId || !userId) return false;
 
     const convId = conversationId.toString();
@@ -328,9 +338,9 @@ export const useChatSocket = (
     useConversationStore.getState().updateConversationFromMessage(optimisticMessage);
     sessionTimeout(scope, () => reconcileUnconfirmed(tempId), 15_000);
     return true;
-  };
+  }, [socket, scope, conversationId, userId, stopTyping]);
 
-  const startTyping = () => {
+  const startTyping = useCallback(() => {
     if (!socket || !isCurrentSession(scope) || !conversationId) return;
 
     // Emit "typing" only at the start of each debounce window.
@@ -344,17 +354,7 @@ export const useChatSocket = (
     typingTimeoutRef.current = setTimeout(() => {
       stopTyping();
     }, 3000);
-  };
-
-  const stopTyping = () => {
-    if (!socket || !isCurrentSession(scope) || !conversationId) return;
-
-    if (typingTimeoutRef.current) {
-        clearTimeout(typingTimeoutRef.current);
-        typingTimeoutRef.current = null;
-        emitSocket(socket, scope, "stop_typing", { conversationId });
-    }
-  };
+  }, [socket, scope, conversationId, stopTyping]);
 
   return { sendMessage, startTyping };
 };

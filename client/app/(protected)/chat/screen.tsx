@@ -2,6 +2,7 @@
 
 import { useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { connectivityStore } from "@/lib/connectivity";
 import { retryChatRecovery } from "@/lib/socket";
 import { ConversationList } from "@/features/chat/components/conversation-list";
@@ -23,6 +24,8 @@ import { MessageOutbox } from "@/features/chat/components/message-outbox";
 import { enqueueOutboxMessage, outboxStore, startOutbox } from "@/features/chat/services/outbox";
 import { createMessageSubmission, type MessageSubmission } from "@/features/chat/utils/messageSubmission";
 import styles from "@/features/chat/components/chat-workspace.module.css";
+
+const EMPTY_MESSAGES: never[] = [];
 
 export default function ChatPage() {
   const { user } = useProfile();
@@ -86,9 +89,24 @@ export default function ChatPage() {
     blockedMe,
     blockUser,
     unblockUser,
-  } = useConversationStore();
+  } = useConversationStore(useShallow(state => ({
+    conversations: state.conversations,
+    error: state.error,
+    deleteIssues: state.deleteIssues,
+    fetchConversations: state.fetchConversations,
+    selectedConversationId: state.selectedConversationId,
+    setSelectedConversationId: state.setSelectedConversationId,
+    selectedConversationUser: state.selectedConversationUser,
+    userStatus: state.userStatus,
+    deleteChatForUser: state.deleteChatForUser,
+    blockedByMe: state.blockedByMe,
+    blockedMe: state.blockedMe,
+    blockUser: state.blockUser,
+    unblockUser: state.unblockUser,
+  })));
 
-  const { messages } = useMessageStore();
+  const activeMessages = useMessageStore(state =>
+    (selectedConversationId ? state.messages[selectedConversationId] : undefined) ?? EMPTY_MESSAGES);
   const deliveryReady = connectivity.browser !== "offline" && connectivity.socket === "connected" && connectivity.recovery === "synchronized" &&
     connectivity.readyEpoch === connectivity.connectionEpoch && connectivity.readyConversation === selectedConversationId && connectivity.canSend;
 
@@ -106,8 +124,8 @@ export default function ChatPage() {
 
   // 🔹 Transform messages
   const currentMessages = useMemo(() => {
-    return mapMessages(messages, selectedConversationId, CURRENT_USER_ID);
-  }, [messages, selectedConversationId, CURRENT_USER_ID]);
+    return mapMessages(activeMessages, CURRENT_USER_ID);
+  }, [activeMessages, CURRENT_USER_ID]);
 
   // 🔹 Handlers
   const handleSelectConversation = useCallback((id: string) => {
@@ -228,18 +246,17 @@ export default function ChatPage() {
   }, [conversations, userStatus, blockedByMe, blockedMe, canShowPresence]);
 
   // Reactive selected user with real-time online status
+  const selectedPresence = userStatus[selectedUserId];
   const selectedUserWithStatus = useMemo(() => {
     if (!selectedConversationUser?.user) return null;
-    const userId = selectedConversationUser.user.id.toString();
-    const status = userStatus[userId];
-    const showPresence = canShowPresence && !blockedByMe.includes(userId) && !blockedMe.includes(userId);
+    const showPresence = canShowPresence && !isBlockedByMe && !isBlockedMe;
     
     return {
       ...selectedConversationUser.user,
-      isOnline: showPresence && (status?.online ?? false),
-      lastSeen: showPresence ? (status ? status.lastSeen : selectedConversationUser.user.lastSeen) : undefined,
+      isOnline: showPresence && (selectedPresence?.online ?? false),
+      lastSeen: showPresence ? (selectedPresence ? selectedPresence.lastSeen : selectedConversationUser.user.lastSeen) : undefined,
     };
-  }, [selectedConversationUser, userStatus, canShowPresence, blockedByMe, blockedMe]);
+  }, [selectedConversationUser, selectedPresence, canShowPresence, isBlockedByMe, isBlockedMe]);
 
   // 🔹 Loading state
   useEffect(() => {
@@ -289,18 +306,13 @@ export default function ChatPage() {
     );
   })();
 
-  if (privateChatPending && !workspaceReady.current) {
-    return <div ref={workspace} className={`${styles.workspace} overflow-hidden bg-background`}>
-      <div className="relative h-full"><ChatSkeleton />{recoveryPanel}</div>
-    </div>;
-  }
-
-  const snapshotAction = selectedConversationId && connectivity.recovery === "synchronized" &&
+  const snapshotStatus = snapshot.status;
+  const snapshotAction = useMemo(() => selectedConversationId && connectivity.recovery === "synchronized" &&
     connectivity.readyConversation === selectedConversationId ? {
-      label: snapshot.status === "saved" ? "Remove offline snapshot" : "Save this chat for offline viewing",
-      disabled: snapshot.status === "saving",
+      label: snapshotStatus === "saved" ? "Remove offline snapshot" : "Save this chat for offline viewing",
+      disabled: snapshotStatus === "saving",
       run: () => {
-        if (snapshot.status === "saved") { discardOfflineSnapshot(); return; }
+        if (snapshotStatus === "saved") { discardOfflineSnapshot(); return; }
         let stillSelected = true;
         const unsubscribe = useConversationStore.subscribe(state => {
           if (state.selectedConversationId !== selectedConversationId) stillSelected = false;
@@ -308,7 +320,13 @@ export default function ChatPage() {
         void saveOfflineSnapshot(selectedConversationId, () => stillSelected,
           id => isObservedHidden(selectedConversationId, id)).finally(unsubscribe);
       },
-    } : undefined;
+    } : undefined, [selectedConversationId, connectivity.recovery, connectivity.readyConversation, snapshotStatus]);
+
+  if (privateChatPending && !workspaceReady.current) {
+    return <div ref={workspace} className={`${styles.workspace} overflow-hidden bg-background`}>
+      <div className="relative h-full"><ChatSkeleton />{recoveryPanel}</div>
+    </div>;
+  }
 
   return (
     <div ref={workspace} className={`${styles.workspace} w-full overflow-hidden bg-background`}>

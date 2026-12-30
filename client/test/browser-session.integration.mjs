@@ -44,11 +44,16 @@ async function browser(profile) {
         pending.clear();
     });
     return {
-        async tab(url, { init, cookie, ready = "Boolean(window.session)" } = {}) {
+        async tab(url, { init, cookie, measure = false, ready = "Boolean(window.session)" } = {}) {
             const { targetId } = await call("Target.createTarget", { url: init ? "about:blank" : url, newWindow: true });
             const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
             if (init) {
                 await call("Page.enable", {}, sessionId);
+                if (measure) {
+                    await call("Network.enable", {}, sessionId);
+                    await call("Network.setCacheDisabled", { cacheDisabled: true }, sessionId);
+                    await call("Performance.enable", {}, sessionId);
+                }
                 await call("Page.addScriptToEvaluateOnNewDocument", { source: init }, sessionId);
                 if (cookie) {
                     const result = await call("Network.setCookie", { url, path: "/", secure: true, httpOnly: true, ...cookie }, sessionId);
@@ -82,6 +87,7 @@ async function browser(profile) {
                 await until(() => evaluate("Boolean(window.session)"));
             };
             evaluate.close = () => call("Target.closeTarget", { targetId });
+            if (measure) evaluate.metrics = () => call("Performance.getMetrics", {}, sessionId);
             evaluate.viewport = async (width, height, mobile = false) => {
                 await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile }, sessionId);
                 await call("Emulation.setTouchEmulationEnabled", { enabled: mobile }, sessionId);
@@ -451,7 +457,7 @@ test("Chromium tabs fence offline logout, refresh and retained-profile restart",
 
 test("Chromium keeps a visible message anchored while older history and a live message arrive", {
     timeout: 900000,
-    skip: process.env.CHATSPARK_AUTH_BROWSER !== "1" && process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1",
+    skip: process.env.CHATSPARK_AUTH_BROWSER !== "1" && process.env.CHATSPARK_HISTORY_BROWSER !== "1" && process.env.CHATSPARK_UI_BROWSER !== "1" && process.env.CHATSPARK_BUNDLE_BROWSER !== "1" && process.env.CHATSPARK_STORE_BROWSER !== "1",
 }, async t => {
     process.env.NODE_ENV = "production";
     const { default: next } = await import("next");
@@ -491,6 +497,9 @@ test("Chromium keeps a visible message anchored while older history and a live m
     let outboxKeyCalls = 0;
     let outboxKeySuccesses = 0;
     let uiFixture = false;
+    let codeFixture = false;
+    let heldScripts;
+    const releaseScripts = [];
     let otherHistory = "empty";
     let releaseOtherHistory;
     let unread = 2;
@@ -507,6 +516,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
     const server = createServer((req, res) => {
         const url = new URL(req.url, "http://127.0.0.1");
         const pathname = url.pathname.replace(/\/$/, "");
+        if (heldScripts?.has(pathname)) {
+            releaseScripts.push(() => handle(req, res));
+            return;
+        }
         const send = data => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(data)); };
         if (pathname === "/api/auth/identity") {
             if (rejectIdentity) { res.statusCode = 401; return send({ kind: "unauthenticated" }); }
@@ -530,7 +543,7 @@ test("Chromium keeps a visible message anchored while older history and a live m
         }
         if (pathname === "/api/gateway/users/profile") {
             if (rejectProfile) { profileFailures++; res.statusCode = 503; return send({ code: "TEMPORARILY_UNAVAILABLE" }); }
-            return send(uiFixture ? viewer : { _id: accountId, name: "Viewer" });
+            return send(uiFixture || process.env.CHATSPARK_STORE_BROWSER === "1" ? viewer : { _id: accountId, name: "Viewer" });
         }
         if (pathname === "/api/gateway/users/upload-profile" && uiFixture) {
             req.resume();
@@ -621,6 +634,12 @@ test("Chromium keeps a visible message anchored while older history and a live m
             }
             newestReads++;
             const messages = rows(51, 100);
+            if (codeFixture) {
+                messages[46].content = "Reading **Markdown**, [a safe link](https://example.test) and [unsafe](javascript:alert%281%29).";
+                messages[47].content = "```unsupported-language\nunknown fixture code\n```";
+                messages[48].content = "function renderFixture(value) {\n  return value.map(item => item.name);\n}";
+                messages[49].content = "```typescript\nconst fixtureCode: string = '<img data-injected src=x>';\n```";
+            }
             if (uiFixture) {
                 messages[44] = { ...messages[44], senderId: accountId, content: "Can you share the settings for the workspace preview?" };
                 messages[45] = { ...messages[45], content: "Sure. I moved the defaults into one place so we can change them together." };
@@ -679,6 +698,145 @@ test("Chromium keeps a visible message anchored while older history and a live m
         const nativeFetch = window.fetch.bind(window);
         window.fetch = (input, ...args) => nativeFetch(typeof input === "string" ? redirectSocket(input) : input, ...args);
     `;
+    if (process.env.CHATSPARK_BUNDLE_BROWSER === "1") {
+        const origin = "http://127.0.0.1:" + server.address().port;
+        const cookie = { name: "__Host-chatspark-session", value: "fixture-only" };
+        const ready = "document.body?.innerText.includes('@peer')";
+        const selectPeer = `[...document.querySelectorAll('span,p,h3,h4')].find(el => el.textContent.trim() === "@peer").click()`;
+        const scriptPaths = page => page(`performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname).filter(path => path.endsWith('.js'))`);
+        let plainScripts;
+        let deferredScripts;
+        for (const scenario of ["plain", "code"]) {
+            codeFixture = scenario === "code";
+            const page = await chrome.tab(origin + "/chat", { init, measure: true, cookie, ready });
+            try {
+                await page(`window.selectionStart = performance.now(); ${selectPeer}; true`);
+                await until(() => page("Boolean(document.querySelector('textarea:not([disabled])')) && document.body.innerText.includes(" +
+                    JSON.stringify(codeFixture ? "fixtureCode" : "history message 100") + ")"));
+                await page("window.composerReady = performance.now()");
+                if (codeFixture) {
+                    await until(() => page("document.querySelectorAll('[aria-label=\"Copy code\"]').length >= 3 && Boolean(document.querySelector('code span'))"));
+                    assert.equal(await page("document.querySelector('a[href=\"https://example.test\"]')?.rel"), "noopener noreferrer");
+                    assert.equal(await page("document.body.innerText.includes('unknown fixture code')"), true);
+                    assert.equal(await page(`[...document.querySelectorAll('strong')].some(el => el.textContent === 'Markdown')`), true);
+                    assert.equal(await page(`Boolean(document.querySelector('img[data-injected], a[href^="javascript:"]'))`), false);
+                }
+                const { metrics } = await page.metrics();
+                console.log("BUNDLE SCRIPT ms", scenario, metrics.find(metric => metric.name === "ScriptDuration")?.value * 1000);
+                console.log("BUNDLE", scenario, await page(`JSON.stringify({
+                    sidebarReadyMs: Math.round(window.selectionStart),
+                    selectionToComposerMs: Math.round(window.composerReady - window.selectionStart),
+                    selectionToReadyMs: Math.round(performance.now() - window.selectionStart),
+                    navigationToReadyMs: Math.round(performance.now()),
+                    scripts: performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname.endsWith('.js'))
+                        .map(entry => [new URL(entry.name).pathname, entry.encodedBodySize, entry.decodedBodySize, entry.transferSize])
+                })`));
+                const scripts = await scriptPaths(page);
+                if (codeFixture) deferredScripts = scripts.filter(path => !plainScripts.has(path));
+                else plainScripts = new Set(scripts);
+            } finally {
+                await page.close();
+            }
+        }
+        if (deferredScripts.length) await t.test("late rich modules respect withdrawal and the session gate", async () => {
+            heldScripts = new Set(deferredScripts);
+            const page = await chrome.tab(origin + "/chat", { init, measure: true, cookie, ready });
+            const release = () => {
+                heldScripts = undefined;
+                for (const respond of releaseScripts.splice(0)) void respond();
+            };
+            try {
+                await page(`${selectPeer}; true`);
+                await until(() => releaseScripts.length > 0 && page("document.body.innerText.includes('fixtureCode')"));
+                socket.emit("message_unsent", { conversationId, messageId: row(100)._id });
+                await until(() => page("document.body.innerText.includes('This message was unsent') && !document.body.innerText.includes('fixtureCode')"));
+                release();
+                await until(() => page("Boolean(document.querySelector('code span'))"));
+                assert.equal(await page("document.body.innerText.includes('fixtureCode')"), false);
+
+                heldScripts = new Set(deferredScripts);
+                await page.close();
+                const denied = await chrome.tab(origin + "/chat", { init, measure: true, cookie, ready });
+                try {
+                    await denied(`${selectPeer}; true`);
+                    await until(() => releaseScripts.length > 0 && denied("document.body.innerText.includes('fixtureCode')"));
+                    await denied(`{
+                        const key = "chatspark.session.v1.deny." + crypto.randomUUID();
+                        localStorage.setItem(key, "${transitionId}");
+                        dispatchEvent(new StorageEvent("storage", { key }));
+                    }`);
+                    await until(() => denied('!document.querySelector("[data-private-root]")'));
+                    release();
+                    assert.equal(await denied("document.body.innerText.includes('fixtureCode')"), false);
+                } finally {
+                    await denied.close();
+                }
+            } finally {
+                release();
+                await page.close().catch(() => {});
+            }
+        });
+        return;
+    }
+    if (process.env.CHATSPARK_STORE_BROWSER === "1") await t.test("chat subscription activity", async subtest => {
+        const page = await chrome.tab("http://127.0.0.1:" + server.address().port + "/chat", {
+            init, ready: 'document.body?.innerText.includes("@peer")',
+            cookie: { name: "__Host-chatspark-session", value: "fixture-only" },
+        });
+        subtest.after(() => page.close());
+        await page.viewport(1280, 820);
+        const conversation = id => `document.querySelector('[data-conversation="${id}"]')`;
+        const scrollerText = content => `document.querySelector('[data-virtuoso-scroller]')?.innerText.includes(${JSON.stringify(content)})`;
+        const otherPeerId = otherPeer()._id;
+        const composer = "document.querySelector('textarea[aria-label=Message]')";
+        await page(`${conversation(conversationId)}.click(); true`);
+        await until(() => page(scrollerText("history message 100")), 150, "Active history");
+        await until(() => Boolean(socket), 150, "Loopback socket");
+        const profile = await page("Boolean(window.chatProfile)");
+        const sample = async (name, action, ready) => {
+            if (profile) await page("Object.keys(window.chatProfile).forEach(key => window.chatProfile[key] = 0)");
+            const start = performance.now();
+            await action();
+            if (ready) await until(ready, 150, name);
+            const observedMs = ready ? Math.round(performance.now() - start) : null;
+            await delay(250);
+            const counters = profile ? await page("window.chatProfile") : {};
+            console.log("CHAT PROFILE", JSON.stringify({ name, observedMs, ...counters }));
+            return counters;
+        };
+        const inactive = await sample("inactive arrival", () => socket.emit("receive_message", {
+            ...row(201), senderId: otherPeerId, conversationId: otherConversationId, content: "Inactive fixture arrival",
+        }), () => page(`${conversation(otherConversationId)}.innerText.includes("Inactive fixture arrival")`));
+        assert.equal(await page(scrollerText("Inactive fixture arrival")), false);
+        assert.equal(await page(`document.querySelector('[data-conversation]').dataset.conversation === "${otherConversationId}"`), true);
+        assert.equal(await page(`Boolean(${conversation(otherConversationId)}.querySelector('[aria-label="1 unread messages"]'))`), true);
+        const active = await sample("active arrival", () => socket.emit("receive_message", row(202)),
+            () => page(scrollerText("history message 202")));
+        const inactiveTyping = await sample("inactive typing", () => socket.emit("typing", {
+            conversationId: otherConversationId, userId: otherPeerId,
+        }));
+        assert.equal(await page("document.body.innerText.includes('is typing')"), false);
+        await sample("active typing", () => socket.emit("typing", { conversationId, userId: peerId }),
+            () => page("document.body.innerText.includes('is typing')"));
+        const sidebar = await sample("sidebar presence", () => socket.emit("user_online", { userId: otherPeerId }),
+            () => page(`Boolean(${conversation(otherConversationId)}.querySelector('[aria-label="Active now"]'))`));
+        socket.emit("stop_typing", { conversationId, userId: peerId });
+        await until(() => page("!document.body.innerText.includes('is typing')"));
+        await page(`${composer}.focus(); true`);
+        await sample("composer input", () => page.type("Profile draft"), () => page(`${composer}.value === 'Profile draft'`));
+        await sample("conversation switch", () => page(`${conversation(otherConversationId)}.click(); true`),
+            () => page(scrollerText("Other conversation")));
+        await page(`${conversation(conversationId)}.click(); true`);
+        await until(() => page(`${composer}?.value === 'Profile draft'`), 150, "Conversation draft restored");
+        if (process.env.CHATSPARK_STORE_EXPECT_NARROW === "1") {
+            assert.ok(profile, "Profiling counters must be installed");
+            assert.equal(inactive.map, 0);
+            assert.equal(inactive.window, 0);
+            assert.equal(inactiveTyping.window, 0);
+            assert.equal(sidebar.window, 0);
+            assert.ok(active.map > 0);
+        }
+    });
     await t.test("verified sessions leave guest routes and guests leave protected routes", async () => {
         const origin = "http://127.0.0.1:" + server.address().port;
         for (const path of ["/sign-in", "/sign-up"]) {
@@ -884,7 +1042,15 @@ test("Chromium keeps a visible message anchored while older history and a live m
         }, 75, "Newest mobile message remains reachable after resize");
         await page.mouse(`(${lastAction}).parentElement.firstElementChild`, true, true, 650);
         await until(() => page("!!document.querySelector('[role=menuitem]')"), 40, "Long press opens message actions");
-        await until(() => page(`(() => { const item = ${byText("Reply", "[role=menuitem]")}; if (!item) return false; const rect = item.getBoundingClientRect(); return item.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)); })()`), 40, "Reply action is hit-testable after long press");
+        const reply = byText("Reply", "[role=menuitem]");
+        await until(() => page(`(() => { const item = ${reply}; if (!item) return false; const rect = item.getBoundingClientRect(); return item.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)); })()`), 40, "Reply action is hit-testable after long press").catch(async error => {
+            const geometry = await page(`(() => {
+                const rect = (${reply})?.getBoundingClientRect();
+                const hit = rect && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                return { reply: rect?.toJSON(), hit: hit?.outerHTML.slice(0, 250), viewport: [innerWidth, innerHeight] };
+            })()`);
+            throw Error(`${error.message} ${JSON.stringify(geometry)}`, { cause: error });
+        });
         await screenshot(page, "chat-actions-mobile");
         await page.mouse(byText("Reply", "[role=menuitem]"), true, true);
         await until(() => page("Boolean(document.querySelector('[aria-label=\"Cancel reply\"]'))"), 100, "Touch action opens reply composer");

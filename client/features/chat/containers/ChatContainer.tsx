@@ -1,7 +1,8 @@
 "use client"
 import { captureSession, isCurrentSession, sessionTimeout } from "@/lib/session";
 
-import { useState, useRef, useEffect, useLayoutEffect, useCallback } from "react"
+import { memo, useState, useRef, useEffect, useLayoutEffect, useCallback } from "react"
+import { useShallow } from "zustand/react/shallow"
 import { ChatWindow as ChatWindowLayout } from "../components/chat-window"
 import { MessageInfoModal } from "../components/message-info-modal"
 import type { MessageInfoTarget } from "../services/messageInfoRequest"
@@ -62,7 +63,9 @@ interface ChatContainerProps {
     newMessageTrigger?: number
 }
 
-export function ChatContainer({
+const EMPTY_TYPERS = {};
+
+export const ChatContainer = memo(function ChatContainer({
     user,
     messages,
     onSendMessage,
@@ -84,9 +87,21 @@ export function ChatContainer({
     const [infoTarget, setInfoTarget] = useState<(MessageInfoTarget & { opening: number }) | null>(null)
     const infoOwner = useRef<typeof infoTarget>(null)
     const nextOpening = useRef(0)
-    const { typingUsers, selectedConversationId, replyingTo, setReplyingTo } = useConversationStore();
-    const { fetchOlderMessages, history, isLoading, error, removeMessage, updateMessage } = useMessageStore();
-    const pagination = selectedConversationId ? history[selectedConversationId] : undefined;
+    const { selectedConversationId, replyingTo, setReplyingTo, isOtherTyping } = useConversationStore(useShallow(state => ({
+        selectedConversationId: state.selectedConversationId,
+        replyingTo: state.replyingTo,
+        setReplyingTo: state.setReplyingTo,
+        isOtherTyping: state.selectedConversationId !== null &&
+            Object.keys(state.typingUsers[state.selectedConversationId] ?? EMPTY_TYPERS).length > 0,
+    })));
+    const { fetchOlderMessages, pagination, isLoading, error, removeMessage, updateMessage } = useMessageStore(useShallow(state => ({
+        fetchOlderMessages: state.fetchOlderMessages,
+        pagination: selectedConversationId ? state.history[selectedConversationId] : undefined,
+        isLoading: state.isLoading,
+        error: state.error,
+        removeMessage: state.removeMessage,
+        updateMessage: state.updateMessage,
+    })));
     const inputValue = selectedConversationId ? drafts[selectedConversationId] ?? "" : ""
     const setInputValue = (value: string) => {
         const id = selectedConversationId
@@ -113,9 +128,6 @@ export function ChatContainer({
     const replyMessage = replyingTo?.conversationId === selectedConversationId
         ? messages.find(message => message.id === replyingTo?.messageId && !message.isUnsent)
         : undefined;
-
-    // Calculate if others are typing
-    const isOtherTyping = !!(selectedConversationId && Object.keys(typingUsers[selectedConversationId] || {}).length > 0);
 
     // ── Refs ───────────────────────────────────────────────────────────────────
     const virtuosoRef = useRef<VirtuosoHandle>(null)
@@ -328,6 +340,8 @@ export function ChatContainer({
         <>
             <ChatWindowLayout
                 user={user}
+                selectedConversationId={selectedConversationId}
+                isOtherTyping={isOtherTyping}
                 messages={messages}
                 inputValue={inputValue}
                 setInputValue={setInputValue}
@@ -375,4 +389,4 @@ export function ChatContainer({
             )}
         </>
     )
-}
+})
