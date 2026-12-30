@@ -6,6 +6,7 @@ in this file.
 ## [Unreleased]
 
 ### Added
+- Add server-side OAuth diagnostics that distinguish Google exchange conflicts and classify recognized GitHub callback failures using allowlisted fields.
 - Add encrypted durable outgoing messages with a separately server-protected, session-scoped key, cross-tab delivery fencing and canonical idempotent confirmation.
 - Save an explicitly opted-in, encrypted read-only chat snapshot for the current verified browser session.
 - Add sender-scoped message idempotency with atomic MongoDB message and summary writes.

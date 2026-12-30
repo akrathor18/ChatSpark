@@ -38,7 +38,18 @@ db.users.aggregate([
 db.users.getIndexes()
 ```
 
-No legacy provider bindings are inferred from email or the stored provider label. A separate approval should define enrollment that requires proof of control of the specific existing ChatSpark account **and** a fresh verified provider sign-in. A proposed enrollment would bind the stable provider ID to the existing account in a single conditional write and enforce the unique index. For accounts that cannot prove existing ownership, use an independently verified support process or leave access closed. Do not replace or merge account records based on email, and keep any recovery audit free of credentials and provider tokens. No recovery mechanism is shipped here.
+## Proposed legacy account recovery
+
+1. Establish control of the specific existing ChatSpark account through an independently trusted, recent authentication method already associated with that account, such as reauthentication with an existing password. For OAuth-only accounts without independent proof, require a separately approved support process with documented evidence standards. If adequate evidence is unavailable, leave access closed. A matching email, stored provider label, or old session alone is insufficient. Verify the provenance of any proposed existing credential, especially if it was enrolled through email-only recovery.
+2. Issue a short-lived, single-use server-side recovery authorization tied to the proven ChatSpark account, the expected provider, and the initiating browser session. Require a fresh OAuth callback with the existing state, PKCE, stable provider ID, and verified-email checks. Consume the recovery authorization atomically with the binding or enforce single use through the same conditional write.
+3. Bind the verified provider ID to the same ChatSpark user ID with a conditional write that requires an eligible unbound OAuth record and the expected provider. Enforce the unique provider index. Fail closed for expired proof, mismatches, deleted accounts, or a provider ID bound elsewhere. Concurrent attempts must produce at most one binding. Keep the existing account and its conversations. Record only restricted recovery audit metadata and outcomes.
+
+Recovery and any production account writes require separate approval.
+
+## Production callback diagnostics
+
+- Google exchange conflicts log `EMAIL_CONFLICT` for an occupied email after the provider binding recheck, or `DUPLICATE_KEY_CONFLICT` for an enrollment write conflict after that recheck. The public 409 response is identical for both.
+- GitHub diagnostics emit allowlisted callback codes, stages, categories and reason codes. An unclassified result indicates that the available evidence did not match a recognized signature. After the approved release, capture the structured diagnostic from one real GitHub failure before deciding on a provider change. Verify real Google and GitHub sign-ins separately.
 
 ## Remaining credential exposure
 

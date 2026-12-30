@@ -171,6 +171,32 @@ test("duplicate email enrollment for a different provider identity returns a con
     assert.equal(results.find(result => result.status === "rejected").reason.statusCode, 409);
 });
 
+test("Google OAuth conflicts log only an allowlisted reason and share a generic client response", async t => {
+    const legacy = { ...oauthIdentity, _id: new Types.ObjectId(), providerAccountId: undefined };
+    const rows = fixture(t, [legacy]);
+    const warning = t.mock.method(console, "warn", () => {});
+    const request = { body: { ...oauthIdentity, token: "fixture-token", cookie: "fixture-cookie", secret } };
+    const existing = response();
+    await oauthLogin(request, existing);
+    rows.length = 0;
+    t.mock.method(User.collection, "insertOne", async () => {
+        throw Object.assign(new Error(JSON.stringify(request.body)), { code: 11000 });
+    });
+    const duplicate = response();
+    await oauthLogin(request, duplicate);
+    for (const res of [existing, duplicate]) {
+        assert.equal(res.statusCode, 409);
+        assert.deepEqual(res.body, {
+            message: "This sign-in could not be completed. Use your original sign-in method or contact support.",
+        });
+        assert.deepEqual(res.cookies, []);
+    }
+    assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
+        ["OAuth exchange conflict", { provider: "google", code: "EMAIL_CONFLICT" }],
+        ["OAuth exchange conflict", { provider: "google", code: "DUPLICATE_KEY_CONFLICT" }],
+    ]);
+});
+
 test("account, public and participant DTOs explicitly filter nested and top-level fields", () => {
     const user = {
         _id: new Types.ObjectId(), username: "person", name: "Person", email: "person@example.test",

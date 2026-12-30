@@ -13,6 +13,7 @@ function moduleUrl(path, rewrite = source => source) {
 }
 const { exchangeOAuthIdentity } = await import(moduleUrl("../app/api/auth/[...nextauth]/oauth-exchange.ts",
     source => source.replace("@/lib/server/local-http", moduleUrl("../lib/server/local-http.ts"))));
+const { logOAuthError } = await import(moduleUrl("../app/api/auth/[...nextauth]/oauth-diagnostics.ts"));
 
 const base = "https://backend.example.test/api";
 const secret = "fixture-server-only-secret-long-enough";
@@ -21,6 +22,46 @@ const user = { name: "Fixture", email: "different@example.test", image: null };
 const google = { provider: "google", providerAccountId: "google_fixture_100" };
 const googleClaims = { sub: google.providerAccountId, email_verified: true, email: "fixture@example.test" };
 const github = { provider: "github", providerAccountId: "102", access_token: "fixture-github-token" };
+
+test("OAuth diagnostics emit only allowlisted categories and codes", t => {
+    const logged = t.mock.method(console, "error", () => {});
+    const callback = "OAUTH_CALLBACK_ERROR";
+    const privateData = "token=fixture-token; email=fixture@example.test; cookie=fixture-cookie; secret=fixture-secret";
+    for (const [code, message, frame, stage, category, reason] of [
+        ["OAUTH_CALLBACK_HANDLER_ERROR", "access_denied", "", "authorization", "provider_response", "ACCESS_DENIED"],
+        ["OAUTH_CALLBACK_HANDLER_ERROR", privateData, "", "authorization", "provider_response", "OTHER"],
+        [callback, "State cookie was missing.", "", "state", "validation", "STATE_CHECK_FAILED"],
+        [callback, "State value could not be parsed.", "", "state", "validation", "STATE_CHECK_FAILED"],
+        [callback, "state missing from the response", "", "state", "validation", "STATE_CHECK_FAILED"],
+        [callback, "state mismatch, expected " + privateData, "", "state", "validation", "STATE_CHECK_FAILED"],
+        [callback, "PKCE code_verifier cookie was missing.", "", "pkce", "validation", "VERIFIER_COOKIE_INVALID"],
+        [callback, "PKCE code_verifier value could not be parsed.", "", "pkce", "validation", "VERIFIER_COOKIE_INVALID"],
+        [callback, "incorrect_client_credentials (" + privateData + ")", "Client.grant", "token_exchange", "exchange_failed", "CLIENT_REJECTED"],
+        [callback, "bad_verification_code", "Client.grant", "token_exchange", "exchange_failed", "CODE_REJECTED"],
+        [callback, "redirect_uri_mismatch", "Client.grant", "token_exchange", "exchange_failed", "REDIRECT_REJECTED"],
+        [callback, privateData, "Client.grant", "token_exchange", "exchange_failed", "OTHER"],
+        [callback, privateData, "Client.userinfo", "userinfo", "request_failed", "OTHER"],
+        [callback, "Cannot read properties of undefined (reading 'email')", "next-auth/providers/github.js:40:12", "userinfo", "email_fallback", "EMAIL_ENTRY_MISSING"],
+        [callback, "Cannot read properties of undefined (reading 'email')", "", "callback", "unclassified", "OTHER"],
+        [callback, privateData, "", "callback", "unclassified", "OTHER"],
+    ]) {
+        logOAuthError(code, {
+            providerId: "github", error: { message, stack: frame + "\n" + privateData }, details: privateData,
+        });
+        assert.deepEqual(logged.mock.calls.at(-1).arguments, [
+            "NextAuth error", { provider: "github", code, stage, category, reason },
+        ]);
+    }
+    for (const [code, metadata, expected] of [
+        [callback, new Error(privateData), callback],
+        [callback, { providerId: privateData }, callback],
+        ["OAUTH_PARSE_PROFILE_ERROR", { OAuthProfile: privateData }, "OAUTH_PARSE_PROFILE_ERROR"],
+        [privateData, { providerId: "github" }, "OTHER"],
+    ]) {
+        logOAuthError(code, metadata);
+        assert.deepEqual(logged.mock.calls.at(-1).arguments, ["NextAuth error", { code: expected }]);
+    }
+});
 
 beforeEach(t => {
     const previous = { url: process.env.AUTH_BACKEND_URL, secret: process.env.OAUTH_EXCHANGE_SECRET };

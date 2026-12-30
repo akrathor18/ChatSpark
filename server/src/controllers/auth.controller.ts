@@ -44,6 +44,10 @@ export const oauthLogin = async (req: Request, res: Response) => {
         res.status(200).json({ user: toAccountDto(user), token });
     } catch (error: unknown) {
         if (error instanceof AppError) {
+            if (req.body?.provider === "google" && error.statusCode === 409 &&
+                (error.code === "EMAIL_CONFLICT" || error.code === "DUPLICATE_KEY_CONFLICT")) {
+                console.warn("OAuth exchange conflict", { provider: "google", code: error.code });
+            }
             res.status(error.statusCode).json({ message: error.message });
             return;
         }

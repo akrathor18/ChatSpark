@@ -6,6 +6,7 @@ import GitHubProvider from "next-auth/providers/github";
 import { NextRequest, NextResponse } from "next/server";
 import { clientAddress, frontendOrigin, noStoreHeaders, setApplicationCookie } from "@/lib/server/application-session";
 import { exchangeOAuthIdentity } from "./oauth-exchange";
+import { logOAuthError } from "./oauth-diagnostics";
 
 type Context = { params: Promise<{ nextauth: string[] }> };
 
@@ -53,7 +54,7 @@ async function handler(request: NextRequest, context: Context) {
             GitHubProvider({ checks: ["state", "pkce"], clientId: process.env.GITHUB_ID!, clientSecret: process.env.GITHUB_SECRET! }),
         ],
         logger: {
-            error(code) { console.error("NextAuth error", { code }); },
+            error: logOAuthError,
             warn(code) { console.warn("NextAuth warning", { code }); },
             debug() {},
         },

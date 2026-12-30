@@ -1,5 +1,7 @@
 # ChatSpark project memory
 
+- Google OAuth 409 branches and recognized GitHub NextAuth callback failures have allowlisted server diagnostics. Five client OAuth tests, six targeted server authentication tests, both production builds, client TypeScript, and focused client ESLint passed. A read-only retry against the configured MongoDB database found seven Google OAuth accounts, all unbound, and zero GitHub OAuth accounts. The expected unique email and partial provider-binding indexes were present. Earlier attempts failed at server selection and retained no deeper driver error. The legacy recovery proposal requires independent proof of the existing account and a fresh verified provider callback. Production failure capture, real-provider acceptance and recovery approval remain pending. See `docs/AUTH_SECURITY_DEPLOYMENT.md`.
+
 - The public homepage uses fictional chat data. Its offline reconnection demo runs locally and is labeled unreleased pending production acceptance.
 
 ## Functional regression fixes

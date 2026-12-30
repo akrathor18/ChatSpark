@@ -91,11 +91,12 @@ export const oauthLoginService = async (input: unknown) => {
     let user = await User.findOne(binding);
 
     if (!user) {
-        const conflict = () => new AppError("This sign-in could not be completed. Use your original sign-in method or contact support.", 409);
+        const conflict = (code: "EMAIL_CONFLICT" | "DUPLICATE_KEY_CONFLICT") =>
+            new AppError("This sign-in could not be completed. Use your original sign-in method or contact support.", 409, code);
         if (await findAccountByEmail(email)) {
             // Another request may have completed enrollment after the first lookup.
             user = await User.findOne(binding);
-            if (!user) throw conflict();
+            if (!user) throw conflict("EMAIL_CONFLICT");
             return { user, token: generateToken(user._id.toString(), transitionId) };
         }
         await User.init();
@@ -110,7 +111,7 @@ export const oauthLoginService = async (input: unknown) => {
             if (!isDuplicateKey(error)) throw error;
             // Concurrent enrollment of this verified identity can safely reuse the winner.
             user = await User.findOne(binding);
-            if (!user) throw conflict();
+            if (!user) throw conflict("DUPLICATE_KEY_CONFLICT");
         }
     }
 
