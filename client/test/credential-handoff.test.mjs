@@ -460,7 +460,7 @@ test("retry coalesces wakes, honors Retry-After, and cancels the running attempt
     let signal;
     let online = true;
     const scheduler = createReconnectScheduler({
-        signal: controller.signal, eligible: () => online, waiting() {},
+        signal: controller.signal, eligible: () => online, waiting() {}, exhausted: () => assert.fail("Unexpected exhaustion"),
         async attempt(current) {
             signal = current;
             if (++attempts === 1) throw Error("rate limited");
@@ -490,6 +490,7 @@ test("retry coalesces wakes, honors Retry-After, and cancels the running attempt
 
 test("socket owner coalesces startup, drops buffered writes and honors disconnect and durable denial", async t => {
     const { startSocket, getSocket, emitSocket } = await import("../lib/socket.ts");
+    const { connectivityStore } = await import("../lib/connectivity.ts");
     const { captureSession, sessionStore, terminateSession } = await import("../lib/session.ts");
     const { publishDenial } = await import("../lib/transition-record.ts");
     setupBrowser(transitionId);
@@ -507,7 +508,8 @@ test("socket owner coalesces startup, drops buffered writes and honors disconnec
     const sent = [];
     let race = false;
     let rejectTicket = false;
-    globalThis.fixtureSocket = (_url, options) => {
+    globalThis.fixtureSocket = (url, options) => {
+        assert.equal(url, "https://backend.example.test");
         sockets++;
         assert.equal(options.reconnection, false);
         const socket = Object.assign(new EventEmitter(), {
@@ -541,7 +543,7 @@ test("socket owner coalesces startup, drops buffered writes and honors disconnec
         return socket;
     };
     const scope = captureSession();
-    const socket = getSocket(scope);
+    const socket = getSocket(scope, "https://backend.example.test");
     startSocket(socket);
     startSocket(getSocket(scope));
     assert.equal(post.mock.callCount(), 0);
@@ -551,6 +553,9 @@ test("socket owner coalesces startup, drops buffered writes and honors disconnec
     await flush();
     assert.equal(sockets, 1);
     assert.deepEqual(tickets, ["fresh-1"]);
+    const epoch = connectivityStore.getState().connectionEpoch;
+    EventEmitter.prototype.emit.call(socket, "connect");
+    assert.equal(connectivityStore.getState().connectionEpoch, epoch);
     const payload = { conversationId: accountId, content: "fixture", tempId: "fixture" };
     race = true;
     assert.equal(emitSocket(socket, scope, "send_message", payload), false);
@@ -558,7 +563,8 @@ test("socket owner coalesces startup, drops buffered writes and honors disconnec
     assert.deepEqual(socket.sendBuffer, []);
     socket.disconnect();
     assert.equal(emitSocket(socket, scope, "send_message", payload), false);
-    t.mock.method(globalThis, "fetch", async () => Response.json({ reachable: true }));
+    let reachable = true;
+    t.mock.method(globalThis, "fetch", async () => Response.json({ reachable }, { status: reachable ? 200 : 503 }));
     rejectTicket = true;
     t.mock.timers.tick(1000);
     await flush();
@@ -569,9 +575,59 @@ test("socket owner coalesces startup, drops buffered writes and honors disconnec
     assert.deepEqual(tickets, ["fresh-1", "fresh-2", "fresh-3"]);
     assert.deepEqual(sent, ["register_user", "get_online_users", "register_user", "get_online_users"]);
     socket.disconnect();
+    reachable = false;
+    connectivityStore.setState({ http: "unknown" });
+    t.mock.timers.tick(4000);
+    await flush();
+    assert.equal(issued, 3, "An unavailable backend probe must not spend another ticket");
+    reachable = true;
+    t.mock.timers.tick(8000);
+    await flush();
+    assert.deepEqual(tickets, ["fresh-1", "fresh-2", "fresh-3", "fresh-4"]);
+    socket.disconnect();
     publishDenial(crypto.randomUUID(), transitionId);
     t.mock.timers.tick(120_000);
     window.dispatchEvent(new Event("online"));
     await flush();
-    assert.equal(issued, 3);
+    assert.equal(issued, 4);
+});
+
+test("retry exhausts transient connection failures until explicitly restarted", async t => {
+    const { createReconnectScheduler } = await import("../lib/reconnect.ts");
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    t.mock.method(Math, "random", () => 0.5);
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    let attempts = 0;
+    let exhausted = 0;
+    let online = true;
+    const scheduler = createReconnectScheduler({
+        signal: controller.signal, eligible: () => online, waiting() {},
+        async attempt() { if (++attempts <= 5) throw Error("Backend unavailable"); },
+        failed: () => ({ retry: true }), exhausted: () => { exhausted++; },
+    });
+    scheduler.wake();
+    for (const delay of [1000, 2000, 4000, 8000]) {
+        await new Promise(resolve => setImmediate(resolve));
+        t.mock.timers.tick(delay);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    scheduler.wake();
+    t.mock.timers.tick(120_000);
+    assert.equal(attempts, 5);
+    assert.equal(exhausted, 1);
+    scheduler.retry();
+    scheduler.retry();
+    assert.equal(attempts, 6);
+    for (let cycle = 0; cycle < 6; cycle++) {
+        await new Promise(resolve => setImmediate(resolve));
+        online = false;
+        scheduler.disconnected();
+        scheduler.wake();
+        assert.equal(attempts, 6 + cycle);
+        online = true;
+        scheduler.wake();
+    }
+    assert.equal(attempts, 12);
+    assert.equal(exhausted, 1);
 });

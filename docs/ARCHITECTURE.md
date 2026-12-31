@@ -154,7 +154,7 @@ Important: the supplied source contains more than one crypto implementation path
 ## Known caveats to inspect before relying on documentation
 
 - `server/src/socket/events.ts` is present but empty in the supplied snapshot; event strings are currently defined inline in handlers and client hook.
-- `client/lib/socket.ts` uses `NEXT_PUBLIC_SOCKET_URL`, with a localhost development fallback.
+- The server-rendered chat shell passes the validated `AUTH_BACKEND_URL` origin to the socket owner. Engine.IO connects directly to that origin at `/socket.io/`. The Next.js gateway handles HTTP API calls and ticket issuance.
 - README structure/stack descriptions are not perfectly aligned with package manifests and actual source. Prefer code and manifests.
 - Run the frontend API error regression suite from `client/` with `node test/api-error.test.mjs` on Node.js 22.15 or later. It uses the existing TypeScript compiler and the built-in Node test runner.
 - Choose checks under the [risk-based testing policy](../AGENTS.md#risk-based-testing-policy). Neither package manifest declares a test script. When conversation authorization is affected, run `npm run build` in `server/` to compile the modules the fixture imports, then run `node test/conversationAuthorization.test.mjs`. The tests use Node's built-in test runner and replace MongoDB collection I/O and socket transport with fixtures.

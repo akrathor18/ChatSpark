@@ -36,6 +36,11 @@ export function startOutbox(scope: SessionScope) {
     const lock = `chatspark.outbox.${transition}`;
     const owns = () => active === owner && !signal.aborted && permitsSocketWork(scope);
     const online = () => navigator.onLine !== false;
+    const canReplay = () => {
+        const state = connectivityStore.getState();
+        return online() && state.browser === "available" && state.socket === "connected" &&
+            state.recovery === "synchronized" && state.readyEpoch === state.connectionEpoch;
+    };
     let key: CryptoKey | undefined;
     let deadline = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +113,7 @@ export function startOutbox(scope: SessionScope) {
             await writeOutboxEntry(scope, { ...entry, state: "failed", failure: "expired", sealed: undefined });
             return;
         }
-        if (!key || !online()) return;
+        if (!key || !canReplay()) return;
         let submission: MessageSubmission;
         try {
             if (!entry.sealed || entry.expiresAt !== deadline) throw new Error("Outbox key mismatch");
@@ -123,9 +128,9 @@ export function startOutbox(scope: SessionScope) {
             if (owns()) await writeOutboxEntry(scope, { ...entry, state: "failed", failure: "unrecoverable" });
             return;
         }
-        if (!owns() || !online() || Date.now() >= deadline) return;
+        if (!owns() || !canReplay() || Date.now() >= deadline) return;
         const sending: OutboxEntry = { ...entry, state: "sending", attempts: entry.attempts + 1 };
-        if (!(await writeOutboxEntry(scope, sending)).ok || !owns() || !online() || Date.now() >= deadline) return;
+        if (!(await writeOutboxEntry(scope, sending)).ok || !owns() || !canReplay() || Date.now() >= deadline) return;
         outboxStore.setState(state => ({ entries: state.entries.map(row => row.id === entry.id ? sending : row) }));
         try {
             const response = await api.post<unknown, { message?: { _id?: string; clientMessageId?: string; conversationId?: string; senderId?: string } }>(
@@ -171,8 +176,7 @@ export function startOutbox(scope: SessionScope) {
             const ready = await provision();
             const pending = outboxStore.getState().entries.filter(row => row.state === "queued" || row.state === "sending");
             if (!pending.length) return;
-            const connectivity = connectivityStore.getState();
-            if (connectivity.browser !== "available" || connectivity.recovery !== "synchronized") return;
+            if (!canReplay()) return;
             if (!ready && !keyDenied && !pending.some(row => row.expiresAt <= Date.now())) {
                 if (online()) next = 5000;
                 return;
@@ -190,7 +194,7 @@ export function startOutbox(scope: SessionScope) {
                 } else {
                     const due = entry.retryAt - Date.now();
                     if (due > 0) { next = due; return; }
-                    if (!online()) return;
+                    if (!canReplay()) return;
                     await deliver(entry);
                 }
                 notify();

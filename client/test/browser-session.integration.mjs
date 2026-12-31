@@ -490,6 +490,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
     let holdNewest = false;
     let newestReads;
     let socket;
+    let omitRegistrationAck = false;
+    let registrationRequests = 0;
     let sent;
     let historyConfirmation;
     let snapshotWithdrawn = false;
@@ -573,9 +575,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
             unread = 0;
             return send({ ok: true });
         }
-        if (pathname === "/api/gateway/conversations/" + conversationId) return send({ data: {
-            conversationId, user: peer(), canSend: true,
-        } });
+        if (pathname === "/api/gateway/conversations/" + conversationId) {
+            if (snapshotAccessRevoked) { res.statusCode = 404; return send({ message: "Not found" }); }
+            return send({ data: { conversationId, user: peer(), canSend: true } });
+        }
         if (pathname === "/api/gateway/conversations/" + otherConversationId) return send({ data: {
             conversationId: otherConversationId, user: otherPeer(), canSend: true,
         } });
@@ -674,7 +677,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
                 path.endsWith("/conversations") ? 100 : path.endsWith("/users/blocked") ? 55 : 0;
         setTimeout(() => handleFixture(req, res), pause);
     });
-    const io = new SocketServer(server);
+    const socketServer = createServer();
+    const io = new SocketServer(socketServer, { cors: { origin: true }, transports: ["polling"] });
     io.on("connection", client => {
         socket = client;
         const acknowledge = (name, reply, ack) => {
@@ -684,7 +688,11 @@ test("Chromium keeps a visible message anchored while older history and a live m
             switchTrace.push(entry);
             setTimeout(() => { entry.ms = performance.now() - entry.start; ack(reply); }, 25);
         };
-        client.on("register_user", ack => acknowledge("register_user", { ok: true }, ack));
+        client.on("register_user", ack => {
+            registrationRequests++;
+            if (omitRegistrationAck) { omitRegistrationAck = false; return; }
+            acknowledge("register_user", { ok: true }, ack);
+        });
         client.on("get_online_users", ack => { if (!rejectProfile && typeof ack === "function") ack({ ok: true, users: [] }); });
         client.on("set_active_conversation", (payload, ack) => acknowledge("set_active_conversation",
             snapshotAccessRevoked && payload.conversationId === conversationId
@@ -694,33 +702,39 @@ test("Chromium keeps a visible message anchored while older history and a live m
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
+    socketServer.listen(0, "127.0.0.1");
+    await once(socketServer, "listening");
+    const previousEndpoint = process.env.AUTH_BACKEND_URL;
+    const previousFrontend = process.env.NEXTAUTH_URL;
+    const previousLocalHttp = process.env.CHATSPARK_LOCAL_HTTP;
+    process.env.AUTH_BACKEND_URL = "http://127.0.0.1:" + socketServer.address().port + "/api";
+    process.env.NEXTAUTH_URL = "http://127.0.0.1:" + server.address().port;
+    process.env.CHATSPARK_LOCAL_HTTP = "1";
     let chrome;
     t.after(async () => {
+        for (const [key, value] of Object.entries({ AUTH_BACKEND_URL: previousEndpoint,
+            NEXTAUTH_URL: previousFrontend, CHATSPARK_LOCAL_HTTP: previousLocalHttp })) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
         await chrome?.close();
         server.closeAllConnections();
+        socketServer.closeAllConnections();
         await io.close();
+        await new Promise(resolve => server.close(resolve));
         await app.close();
         if (dirname(resolve(profile)) === resolve(tmpdir())) await rm(profile, { recursive: true, force: true, maxRetries: 5 });
     });
     chrome = await browser(profile);
+    const frontend = process.env.NEXTAUTH_URL;
+    const pollingPath = "/socket.io/?EIO=4&transport=polling";
+    const redirected = await fetch(frontend + pollingPath, { redirect: "manual" });
+    assert.equal(redirected.status, 308);
+    const profilePage = await fetch(new URL(redirected.headers.get("location"), frontend));
+    assert.equal(profilePage.status, 200);
+    assert.match(profilePage.headers.get("content-type"), /^text\/html/);
     const init = `
         localStorage.setItem("chatspark.session.v1.head", JSON.stringify({ v: 1, id: "${transitionId}", op: "login", phase: "eligible" }));
-        const redirectSocket = input => {
-            const url = new URL(input, location.href);
-            if (!url.pathname.startsWith("/socket.io")) return input;
-            url.host = location.host;
-            url.protocol = url.protocol.startsWith("ws") ? "ws:" : "http:";
-            return url.href;
-        };
-        const open = XMLHttpRequest.prototype.open;
-        XMLHttpRequest.prototype.open = function(method, url, ...args) {
-            return open.call(this, method, redirectSocket(url), ...args);
-        };
-        window.WebSocket = new Proxy(WebSocket, {
-            construct(target, [url, ...args]) { return new target(redirectSocket(url), ...args); }
-        });
-        const nativeFetch = window.fetch.bind(window);
-        window.fetch = (input, ...args) => nativeFetch(typeof input === "string" ? redirectSocket(input) : input, ...args);
     `;
     if (switchFixture) {
         const origin = "http://127.0.0.1:" + server.address().port;
@@ -1221,6 +1235,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
         profileFailures = 0;
         subtest.after(() => { rejectProfile = false; });
         socket = undefined;
+        omitRegistrationAck = true;
+        registrationRequests = 0;
         releaseOlder = undefined;
         holdOlder = true;
         newestReads = 0;
@@ -1241,6 +1257,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
         await page(`[...document.querySelectorAll('span,p,h3,h4')].find(el => el.textContent.trim() === "@peer").click(); true`);
         await until(() => page('document.querySelector("[data-virtuoso-scroller]")?.innerText.includes("history message 100")'), 150, "Newest history visibility");
         await until(() => Boolean(socket), 150, "Loopback socket connection");
+        await until(() => registrationRequests >= 2, 150, "Registration recovered after missing acknowledgement");
+        assert.equal(socket.conn.transport.name, "polling");
         await until(() => profileFailures > 0, 150, "Profile refresh failed independently");
         await page(`
             window.scroller = document.querySelector("[data-virtuoso-scroller]");
@@ -1458,7 +1476,8 @@ test("Chromium keeps a visible message anchored while older history and a live m
             })`);
             const save = async () => {
                 const menu = 'document.querySelector("[aria-label=\\"Conversation options\\"]")';
-                await until(() => page(`Boolean(${menu})`), 150, "Conversation options ready");
+                await until(() => page(`Boolean(${menu} && !${menu}.closest("[inert]") && !document.querySelector("[data-chat-recovery]"))`),
+                    150, "Synchronized conversation options ready");
                 await page.mouse(menu, true);
                 await until(() => page(`Boolean(${snapshotOption("Save this chat for offline viewing")})`), 150, "Snapshot opt-in ready");
                 await page.mouse(snapshotOption("Save this chat for offline viewing"), true);
@@ -1576,7 +1595,10 @@ test("Chromium keeps a visible message anchored while older history and a live m
             const recoveryReads = newestReads;
             holdNewest = true;
             snapshotWithdrawn = true;
+            const disconnectedSocket = socket;
+            disconnectedSocket.disconnect(true);
             await network(true);
+            await until(() => socket !== disconnectedSocket, 150, "A new polling connection after disconnect");
             await until(() => newestReads > recoveryReads, 150, "Server revalidation after offline");
             await until(() => page('Boolean(document.querySelector("[data-chat-recovery]"))'), 150,
                 "Private chat remains hidden while synchronization is pending");
@@ -1586,11 +1608,11 @@ test("Chromium keeps a visible message anchored while older history and a live m
             await network(false);
             await until(() => page('Boolean(document.querySelector("main ul"))'), 150, "Snapshot reopened before expiry");
             assert.equal(await page('document.querySelector("main ul").innerText.includes("history message 100")'), false);
-            await page(`window.snapshotClock = Date.now;
-                Date.now = () => window.snapshotClock() + 24 * 60 * 60 * 1000 + 1;
+            await page(`window.snapshotClock = performance.now.bind(performance);
+                performance.now = () => window.snapshotClock() + 24 * 60 * 60 * 1000 + 1;
                 dispatchEvent(new Event("focus")); true`);
             await until(() => page('document.querySelector("[data-chat-recovery]")?.innerText.includes("No offline snapshot is available.") && !document.querySelector("[data-chat-recovery] ul")'), 150, "Snapshot expired at 24 hours");
-            await page("Date.now = window.snapshotClock; true");
+            await page("delete performance.now; true");
             await network(true);
             await save();
             await network(false);
@@ -1604,12 +1626,28 @@ test("Chromium keeps a visible message anchored while older history and a live m
             await network(true);
             await save();
             await network(false);
-            await until(() => page('Boolean(document.querySelector("main ul"))'), 150, "Snapshot shown before access denial");
+            await until(() => page('Boolean(document.querySelector("[data-chat-recovery] ul"))'), 150, "Snapshot shown before access denial");
             snapshotAccessRevoked = true;
             await network(true);
-            await until(() => page('document.querySelector("aside") && !document.querySelector("aside").innerText.includes("@peer")'), 150, "Revoked conversation removed on reconnect");
-            assert.equal(await page('Boolean(document.querySelector("main ul"))'), false);
-            await select("@other");
+            await until(() => page(`document.querySelector("aside") && !document.querySelector('[data-conversation="${conversationId}"]')`),
+                150, "Revoked conversation removed on reconnect");
+            assert.equal(await page('Boolean(document.querySelector("[data-chat-recovery] ul"))'), false);
+            const remainingConversation = `document.querySelector('[data-conversation="${otherConversationId}"]')`;
+            try {
+                await until(() => page(`Boolean(${remainingConversation} &&
+                    getComputedStyle(${remainingConversation}).visibility === "visible" && !${remainingConversation}.closest("[inert]"))`),
+                    150, "Authorized conversation is visible after the revoked selection clears");
+            } catch (error) {
+                console.log("Revocation diagnostic", await page(`({
+                    panel: document.querySelector("[data-chat-recovery]")?.innerText,
+                    header: document.querySelector("main header")?.textContent,
+                    sidebarHidden: getComputedStyle(document.querySelector("aside")).visibility,
+                    remaining: Boolean(${remainingConversation}),
+                    masked: Boolean(document.querySelector("[data-chat-masked]")),
+                })`));
+                throw error;
+            }
+            await page.mouse(remainingConversation, true);
             await save();
             await network(false);
             await until(() => page('document.querySelector("main ul")?.innerText.includes("Other conversation")'), 150, "Snapshot shown before session denial");

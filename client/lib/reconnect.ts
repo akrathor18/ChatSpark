@@ -8,7 +8,10 @@ type Options = {
     attempt: (signal: AbortSignal, failures: number) => Promise<void>;
     failed: (error: unknown) => { retry: boolean; retryAfterMs?: number };
     waiting: () => void;
+    exhausted: () => void;
 };
+
+const MAX_FAILURES = 5;
 
 export function createReconnectScheduler(options: Options) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -30,6 +33,11 @@ export function createReconnectScheduler(options: Options) {
     };
     options.signal.addEventListener("abort", dispose, { once: true });
 
+    function exhaust() {
+        dispose();
+        options.exhausted();
+    }
+
     function wake() {
         if (stopped || options.signal.aborted || !options.eligible() || attempt || timer || connectedAt !== undefined) return;
         const delay = notBefore - Date.now();
@@ -44,8 +52,12 @@ export function createReconnectScheduler(options: Options) {
         }).catch(error => {
             if (stopped || controller.signal.aborted) return;
             const result = options.failed(error);
-            if (!result.retry) { dispose(); return; }
             failures++;
+            if (!result.retry || failures >= MAX_FAILURES) {
+                notBefore = Date.now() + (result.retryAfterMs ?? 0);
+                exhaust();
+                return;
+            }
             notBefore = Date.now() + Math.max(retryDelay(failures), result.retryAfterMs ?? 0);
         }).finally(() => {
             if (attempt === controller) attempt = undefined;
@@ -55,9 +67,16 @@ export function createReconnectScheduler(options: Options) {
 
     function disconnected() {
         if (connectedAt === undefined) return;
+        if (!options.eligible()) {
+            connectedAt = undefined;
+            failures = 0;
+            notBefore = 0;
+            return;
+        }
         if (Date.now() - connectedAt >= 30_000) failures = 0;
         connectedAt = undefined;
         failures++;
+        if (failures >= MAX_FAILURES) { exhaust(); return; }
         notBefore = Date.now() + retryDelay(failures);
         wake();
     }

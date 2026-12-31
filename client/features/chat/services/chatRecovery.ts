@@ -104,7 +104,25 @@ export function createChatRecovery(options: Options) {
         const current = () => live() && active === controller && epoch === connectivityStore.getState().connectionEpoch &&
             id === chat().selectedConversationId && connected === options.connected();
         const owns = () => current() && !controller.signal.aborted;
-        const deadline = setTimeout(() => controller.abort(Error("Recovery deadline exceeded")), 30_000);
+        function failed(error: unknown) {
+            failures++;
+            const retryAfter = normalizeApiError(error).retryAfterMs ?? (error as RoomResult)?.retryAfterMs ?? 0;
+            retryAfterDeadline = Math.max(retryAfterDeadline, Date.now() + retryAfter);
+            notBefore = Date.now() + Math.max(retryDelay(failures), retryAfter);
+            unready("incomplete");
+            publish({ recoveryAttempts: failures, recoveryError: "Unable to refresh chat. Retry when ready." });
+        }
+        const deadline = setTimeout(() => {
+            if (active !== controller) return;
+            const shouldRetry = current();
+            active = undefined;
+            controller.abort(Error("Recovery deadline exceeded"));
+            if (!shouldRetry) return;
+            history().cancelHistory();
+            failed(controller.signal.reason);
+            run();
+        }, 30_000);
+        controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
         history().invalidateHistories(id);
         chat().resetTyping();
         unready("recovering");
@@ -141,13 +159,7 @@ export function createChatRecovery(options: Options) {
                 }
             }
             if (!current()) return;
-            failures++;
-            const retryAfter = normalizeApiError(error).retryAfterMs ?? (error as RoomResult)?.retryAfterMs ?? 0;
-            retryAfterDeadline = Math.max(retryAfterDeadline, Date.now() + retryAfter);
-            const delay = Math.max(retryDelay(failures), retryAfter);
-            notBefore = Date.now() + delay;
-            unready("incomplete");
-            publish({ recoveryAttempts: failures, recoveryError: "Unable to refresh chat. Retry when ready." });
+            failed(error);
         })().finally(() => {
             clearTimeout(deadline);
             if (active !== controller) return;
@@ -158,6 +170,7 @@ export function createChatRecovery(options: Options) {
     function restart() {
         if (!live()) return;
         cancel(); failures = 0; notBefore = retryAfterDeadline;
+        publish({ recoveryAttempts: 0, recoveryError: null });
         unready("pending");
         run();
     }
@@ -188,7 +201,6 @@ export function createChatRecovery(options: Options) {
     }
     function wake() {
         if (!live() || !available || active || timer || connectivityStore.getState().recovery === "synchronized") return;
-        if (failures >= 3) failures = 0;
         run();
     }
     function dispose() {

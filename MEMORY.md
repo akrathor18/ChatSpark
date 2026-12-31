@@ -43,6 +43,12 @@
 - Delivery failures now carry safe diagnostic codes and inline feedback. Reconnect recovery masks the existing chat and private menus until authorization and synchronization complete. Initial chat authorization uses the identity-free skeleton.
 - Both builds, standalone client TypeScript, focused ESLint (zero errors, 11 existing warnings), one targeted Chromium chat run, protected-shell integration and `git diff --check` passed. Chromium verified the same draft and composer survive reconnect while masked, and measured a 0.75 px history-prepend anchor displacement. Full suites and deployment were deferred.
 
+## Production Socket.IO recovery
+
+- On 2026-12-31, the Vercel polling URL reproduced the reported HTTP 308 followed by an HTTP 200 Next.js profile page. Render's trailing-slash socket endpoint returned an Engine.IO open packet with WebSocket upgrade. The frontend-routed attempt fails before ticket redemption and registration.
+- Chat now uses the validated runtime API backend origin for Socket.IO. The existing owner caps automatic connection failures, and recovery releases a timed-out attempt even if its requests stay pending. Sending and outbox replay still require authorization and synchronization for the current connection epoch and selection. Hosted authenticated acceptance is pending an approved deployment. See `docs/OFFLINE_PROGRESS.md`.
+- Both production builds, standalone client TypeScript, focused ESLint, 13 client and 4 server Node checks, 12 scoped Chromium checks, and 2 built protected-shell checks passed. Chromium verified polling reconnect, a missing registration acknowledgement, outbox replay after recovery, withdrawal, and cross-tab isolation.
+
 ## Current milestone — offline production rollout preparation
 
 - Offline acceptance fixes retain the verified chat across ordinary tab switches, use canonical history to confirm ambiguous online sends, and keep transient key provisioning failures from discarding recoverable queue entries. The outbox TTL index was observed in rollout preflight. Local secret format is valid. The live key endpoint still needs an authenticated acceptance check. See `docs/OFFLINE_PROGRESS.md`.

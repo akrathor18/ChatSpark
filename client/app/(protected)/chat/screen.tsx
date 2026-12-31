@@ -27,7 +27,7 @@ import styles from "@/features/chat/components/chat-workspace.module.css";
 
 const EMPTY_MESSAGES: never[] = [];
 
-export default function ChatPage() {
+export default function ChatPage({ socketOrigin }: { socketOrigin: string }) {
   const { user } = useProfile();
   const accountId = useStore(sessionStore, state => state.accountId);
   const connectivity = useStore(connectivityStore);
@@ -120,7 +120,7 @@ export default function ChatPage() {
   const handleNewMessage = useCallback(() => {
     setNewMessageTrigger((prev) => prev + 1);
   }, []);
-  const { sendMessage, startTyping } = useChatSocket(selectedConversationId, accountId ?? undefined, handleNewMessage);
+  const { sendMessage, startTyping } = useChatSocket(socketOrigin, selectedConversationId, accountId ?? undefined, handleNewMessage);
 
   // 🔹 Transform messages
   const currentMessages = useMemo(() => {
@@ -264,13 +264,23 @@ export default function ChatPage() {
       lastDeliveryTarget.current = { id: selectedConversationId, label: selectedUserWithStatus.name };
     }
   }, [deliveryReady, selectedConversationId, selectedUserWithStatus?.name]);
-  const status = offline ? "Offline" :
-    connectivity.recovery === "incomplete" ? "Couldn’t refresh chat" :
-    connectivity.socket !== "connected" ? "Reconnecting" : null;
-  const statusBadge = status && <span role="status"
+  const connectionFailed = connectivity.socket === "failed";
+  const recoveryFailed = connectivity.socket === "connected" && connectivity.recoveryAttempts >= 3 &&
+    connectivity.recovery === "incomplete";
+  const browserOffline = connectivity.browser === "offline";
+  const status = browserOffline ? "Offline" :
+    connectionFailed ? "Unable to reconnect" :
+    offline ? "Offline" :
+    recoveryFailed ? "Unable to synchronize messages" :
+    connectivity.socket === "backoff" ? "Retrying connection" :
+    connectivity.socket !== "connected" ? (connectivity.lastSocketSuccess ? "Reconnecting" : "Connecting") :
+    connectivity.recovery === "synchronized" ? "Connected" : "Synchronizing messages";
+  const retry = !browserOffline && (connectionFailed || recoveryFailed);
+  const statusBadge = <span
     className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2 py-1 text-[11px] text-foreground/75">
     <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
-    <span>{status}</span>
+    <span role="status">{status}</span>
+    {retry && <button type="button" className="min-h-8 underline" onClick={retryChatRecovery}>Retry</button>}
   </span>;
 
   const privateChatPending = offline || snapshot.awaitingRecovery || synchronizationFence.current;
@@ -282,10 +292,10 @@ export default function ChatPage() {
         <div className="flex min-h-11 flex-wrap items-center gap-x-4 text-sm">
           <p role="status" className="flex min-w-0 flex-1 items-center gap-2 text-sm text-foreground/80">
             <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
-            {status ?? "Refreshing chat"}
+            {status}
           </p>
           {snapshot.status === "saved" && <button type="button" className="min-h-11 underline" onClick={discardOfflineSnapshot}>Remove snapshot</button>}
-          {!offline && connectivity.recovery === "incomplete" && <button type="button" className="min-h-11 underline" onClick={retryChatRecovery}>Retry chat</button>}
+          {retry && <button type="button" className="min-h-11 underline" onClick={retryChatRecovery}>Retry</button>}
           <button type="button" className="min-h-11 underline" onClick={async () => {
             if (await useAuthStore.getState().logout()) window.location.replace("/sign-in");
           }}>Sign out</button>
@@ -383,6 +393,7 @@ export default function ChatPage() {
           selectedConversationId ? "" : "max-md:invisible",
         ].join(" ")}
       >
+        {!privateChatPending && status !== "Connected" && <div className="px-3 py-1 md:hidden">{statusBadge}</div>}
         <MessageOutbox />
         {snapshot.status === "saving" && <p role="status" className="px-3 py-1 text-xs">Saving snapshot…</p>}
         {snapshot.status === "failed" && <p role="status" className="px-3 py-1 text-xs">Couldn’t save this chat for offline viewing. Try again from the conversation menu.</p>}

@@ -1137,6 +1137,55 @@ async function untilRecovery(condition) {
     assert.fail("Recovery condition did not complete");
 }
 
+test("recovery deadline releases a stalled read and fences its late denial", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    t.mock.method(Math, "random", () => 0.5);
+    useConversationStore.getState().setSelectedConversationId(recoveryA);
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    let rejectDescriptor;
+    mockHistoryAdapter(t, async config => {
+        if (config.url === `/conversations/${recoveryA}` && !rejectDescriptor) {
+            return new Promise((_, reject) => { rejectDescriptor = reject; });
+        }
+        return historyResponse(recoveryResponses(config), config);
+    });
+    const owner = createChatRecovery({ scope: captureSession(), connected: () => true, eligible: () => true,
+        register: async () => {}, select: async id => ({ ok: true, conversationId: id, canSend: true }) });
+    t.after(() => owner.dispose());
+    owner.transportChanged();
+    await untilRecovery(() => rejectDescriptor);
+    t.mock.timers.tick(30_000);
+    assert.equal(connectivityStore.getState().recoveryAttempts, 1);
+    assert.equal(socketDeliveryReady(captureSession(), recoveryA), false);
+    t.mock.timers.tick(1000);
+    await untilRecovery(() => socketDeliveryReady(captureSession(), recoveryA));
+    rejectDescriptor(new ApiError({ kind: "not-found", status: 404, message: "Old denial", transient: false }));
+    await nextTurn();
+    assert.equal(useConversationStore.getState().selectedConversationId, recoveryA);
+    assert.equal(socketDeliveryReady(captureSession(), recoveryA), true);
+});
+
+test("logout during recovery cancels retry and fences a late room acknowledgement", async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    useConversationStore.getState().setSelectedConversationId(recoveryA);
+    connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });
+    let reply;
+    const requests = mockHistoryAdapter(t, async config => historyResponse(recoveryResponses(config), config));
+    const scope = captureSession();
+    const owner = createChatRecovery({ scope, connected: () => true, eligible: () => true,
+        register: async () => {}, select: () => new Promise(resolve => { reply = resolve; }) });
+    t.after(() => owner.dispose());
+    owner.transportChanged();
+    await untilRecovery(() => reply);
+    const count = requests.mock.callCount();
+    terminateSession();
+    reply({ ok: true, conversationId: recoveryA, canSend: true });
+    t.mock.timers.tick(120_000);
+    await nextTurn();
+    assert.equal(requests.mock.callCount(), count);
+    assert.equal(socketDeliveryReady(scope, recoveryA), false);
+});
+
 test("recovery independently authorizes selected chat and allows delivery while the profile refresh is pending", async t => {
     useConversationStore.setState({ selectedConversationId: recoveryA });
     connectivityStore.setState({ socket: "connected", connectionEpoch: 1 });

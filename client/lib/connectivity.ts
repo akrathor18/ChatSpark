@@ -3,7 +3,7 @@ import { captureSession, isCurrentSession, registerPrivateReset, type SessionSco
 import { parseRetryAfter } from "../api/api-error";
 
 type Reachability = "unknown" | "reachable" | "unavailable";
-type SocketState = "idle" | "connecting" | "connected" | "disconnected" | "backoff";
+export type SocketState = "idle" | "connecting" | "connected" | "disconnected" | "backoff" | "failed";
 
 export const connectivityStore = createStore(() => ({
     browser: "unknown" as "unknown" | "available" | "offline",

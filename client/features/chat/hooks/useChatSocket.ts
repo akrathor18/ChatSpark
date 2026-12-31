@@ -10,12 +10,13 @@ import { createMessageSubmission, type MessageSubmission } from "@/features/chat
 import { invalidateOfflineSnapshot } from "../services/offlineSnapshot";
 
 export const useChatSocket = (
+  socketOrigin: string,
   conversationId: string | null,
   userId?: string,
   onNewMessage?: () => void,
 ) => {
   const scope = useMemo(captureSession, []);
-  const socket = getSocket(scope);
+  const socket = getSocket(scope, socketOrigin);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const undispatched = useRef<MessageSubmission | null>(null);
 

@@ -30,6 +30,7 @@ in this file.
 - Preserve typed frontend API failure details, including retry timing, while keeping existing error displays and session redirects.
 
 ### Fixed
+- Connect chat directly to the API backend for Socket.IO, bound automatic retries, and release stalled recovery attempts while keeping sending gated on synchronization.
 - Prevent sign-in and sign-up forms from flashing while the browser verifies a returning session.
 - Let authorized online sends resume while optional profile and presence refreshes are pending.
 - Keep Google and GitHub callbacks on the verified application credential handoff when the shared NextAuth callback URL changes.

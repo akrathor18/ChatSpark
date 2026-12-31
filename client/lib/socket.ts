@@ -3,7 +3,7 @@
 import { io, type Socket } from "socket.io-client";
 import { normalizeApiError } from "../api/api-error";
 import { endCurrentSession, permitsSocketWork } from "./browser-session";
-import { connectivityStore, probeBackend, socketDeliveryReady } from "./connectivity";
+import { connectivityStore, probeBackend, socketDeliveryReady, type SocketState } from "./connectivity";
 import { createReconnectScheduler } from "./reconnect";
 import { requestSocketTicket } from "./socket-authentication";
 import { captureSession, isCurrentSession, setSocketDisposer, type SessionScope } from "./session";
@@ -101,12 +101,12 @@ function connectWithTicket(socket: Socket, ticket: string, signal: AbortSignal):
     });
 }
 
-// https://chatspark-p2ik.onrender.com
-export function getSocket(scope = captureSession()) {
+export function getSocket(scope = captureSession(), socketOrigin?: string) {
     if (!scope || !isCurrentSession(scope)) return null;
     if (owned?.scope.generation === scope.generation) return owned.socket;
 
-    const socket = io(process.env.NEXT_PUBLIC_SOCKET_URL || "http://localhost:5000/", {
+    if (!socketOrigin) return null;
+    const socket = io(socketOrigin, {
         autoConnect: false, reconnection: false, forceNew: true, timeout: 8000,
     });
     let started = false;
@@ -130,13 +130,14 @@ export function getSocket(scope = captureSession()) {
         void promise.catch(() => { if (registration?.promise === promise) registration = undefined; });
         return promise;
     }
-    const updateSocket = (state: "connecting" | "connected" | "disconnected" | "backoff") => {
+    const updateSocket = (state: SocketState) => {
         if (isCurrentSession(scope)) connectivityStore.setState({ socket: state, socketObservedAt: Date.now() });
     };
     const eligible = () => navigator.onLine !== false && permitsSocketWork(scope);
     const scheduler = createReconnectScheduler({
         signal: scope.signal, eligible,
         waiting: () => updateSocket("backoff"),
+        exhausted: () => updateSocket("failed"),
         async attempt(signal, failures) {
             updateSocket("connecting");
             const evidence = connectivityStore.getState();
@@ -166,10 +167,11 @@ export function getSocket(scope = captureSession()) {
         const returningOnline = connectivityStore.getState().browser === "offline" && navigator.onLine !== false;
         connectivityStore.setState({
             browser: navigator.onLine === false ? "offline" : "available", networkObservedAt: Date.now(),
+            ...(returningOnline && { recovery: "pending", readyEpoch: -1, readyConversation: null, canSend: false }),
         });
         if (navigator.onLine === false) {
             scheduler.pause();
-            if (!socket.connected) updateSocket("disconnected");
+            if (!socket.connected && connectivityStore.getState().socket !== "failed") updateSocket("disconnected");
             if (!socket.connected) recovery?.transportChanged();
         } else {
             scheduler.wake();
@@ -179,6 +181,7 @@ export function getSocket(scope = captureSession()) {
     };
     socket.on("connect", () => {
         if (!permitsSocketWork(scope)) { socket.disconnect(); return; }
+        if (connectivityStore.getState().socket === "connected") return;
         rejectedTickets = 0;
         updateSocket("connected");
         connectivityStore.setState(state => ({
@@ -205,7 +208,7 @@ export function getSocket(scope = captureSession()) {
             recovery = createChatRecovery({ scope, connected: () => socket.connected,
                 eligible: () => owned?.socket === socket && permitsSocketWork(scope), register,
                 select: id => acknowledgeRoom(socket, scope, "set_active_conversation", { conversationId: id }) });
-            if (socket.connected || ["disconnected", "backoff"].includes(connectivityStore.getState().socket) || navigator.onLine === false) recovery.transportChanged();
+            if (socket.connected || ["disconnected", "backoff", "failed"].includes(connectivityStore.getState().socket) || navigator.onLine === false) recovery.transportChanged();
         }
         return () => {
             attachments--;
