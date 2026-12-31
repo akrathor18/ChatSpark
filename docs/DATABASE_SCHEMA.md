@@ -123,7 +123,7 @@ For the first page and boundary cases, run `.find(filter).sort({ createdAt: -1, 
 
 ### Message idempotency index rollout
 
-Keyed sends require a transaction-capable MongoDB replica set or a compatible sharded deployment. The `messages` collection must support this unique index. On a sharded collection, confirm the index satisfies MongoDB's shard-key prefix requirements. The Mongoose declaration skips automatic creation of this index. The send service checks the index definition and hints it on keyed lookups. Keyed sends fail closed when the index is missing or incompatible.
+Keyed sends require a transaction-capable MongoDB replica set or a compatible sharded deployment. The `messages` collection must support this unique index. On a sharded collection, confirm the index satisfies MongoDB's shard-key prefix requirements. The Mongoose declaration skips automatic creation of this index. The send service validates the index definition on an unverified Mongoose database handle and caches successful validation for that handle. Keyed lookups hint the index by name. A missing or incompatible index fails the initial metadata validation. A warmed handle can accept a same-name replacement that weakens uniqueness. See the [Phase 4 lifecycle finding](PERFORMANCE_PROGRESS.md#phase-4--message-delivery-performance).
 
 On an isolated disposable database, verify the target host and database and check that no two string keys share a sender. Explicitly create and inspect the following index. Legacy rows with absent keys need no backfill. Keep the index in place while any running server accepts keyed traffic. Provision and verify it on each target before rolling out the new servers and then the new clients. Coordinate production provisioning separately.
 
